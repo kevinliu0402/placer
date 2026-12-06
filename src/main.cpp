@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "db.h"
+#include "congestion.h"
 #include "gp.h"
 #include "legal.h"
 #include "lefdef.h"
@@ -32,8 +33,8 @@ namespace {
 void usage() {
   std::cerr << "usage: placer -lef <cells.lef>... -def <floorplan.def> -out <placed.def>\n"
                "              [-density D] [-bins N] [-overflow T] [-no_detail] [-seed N] [-quiet]\n"
-               "              [-preroute_obs LAYER]... [-pin_obs LAYER]...\n"
-               "              [-lib <lib>... -verilog <net.v> -top <module> -sdc <file.sdc>] [-td] [-cap_per_um C] [-rc_k K (0 = no wire RC)]\n"
+               "              [-preroute_obs LAYER]... [-pin_obs LAYER]... [-route_supply S]\n"
+               "              [-lib <lib>... -verilog <net.v> -top <module> -sdc <file.sdc>] [-td] [-cap_per_um C] [-rc_k K (0 = no wire RC)] [-r_per_um R (0 = lumped load)]\n"
                "       placer -lef <cells.lef>... -def <floorplan.def> -eval <placed.def> [-dump_nets nets.tsv] [-path] [timing options]\n";
 }
 
@@ -49,7 +50,7 @@ int main(int argc, char** argv) {
   GpOptions gp;
   BuildOptions bopt;
   bool detail = true, td = false, paths = false;
-  double cap_per_um = 0, rc_k = -1;
+  double cap_per_um = 0, rc_k = -1, route_supply = 0, r_per_um = -1;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto val = [&]() -> std::string {
@@ -78,6 +79,8 @@ int main(int argc, char** argv) {
     else if (a == "-path") paths = true;
     else if (a == "-cap_per_um") cap_per_um = std::stod(val());
     else if (a == "-rc_k") rc_k = std::stod(val());
+    else if (a == "-route_supply") route_supply = std::stod(val());
+    else if (a == "-r_per_um") r_per_um = std::stod(val());
     else if (a == "-preroute_obs") bopt.preroute_obs_layers.push_back(val());
     else if (a == "-pin_obs") bopt.pin_obs_layers.push_back(val());
     else {
@@ -106,9 +109,16 @@ int main(int argc, char** argv) {
 
     std::unique_ptr<TimingModel> tm;
     if (timing) {
-      TimingSetup ts{libs, verilog, top, sdc, cap_per_um, rc_k};
+      TimingSetup ts{libs, verilog, top, sdc, cap_per_um, rc_k, r_per_um};
       tm = std::make_unique<TimingModel>(ts, db);
     }
+    auto report_congestion = [&]() {
+      CongestionMap m = rudy(db, 4 * db.row_h / double(db.dbu), route_supply);
+      std::printf("congestion (RUDY, %.2f um bins): peak %.3f, p99 %.3f, mean %.3f um/um^2", m.bin_um, m.peak, m.p99,
+                  m.mean);
+      if (route_supply > 0) std::printf(", %.2f%% of bins over supply %.3f", 100 * m.over, route_supply);
+      std::printf("\n");
+    };
     if (!eval.empty()) {
       Def placed = read_def(sta::read_file(eval), eval);
       std::unordered_map<std::string, const DefComp*> pos;
@@ -127,13 +137,15 @@ int main(int argc, char** argv) {
       }
       if (!dump_nets.empty()) {
         std::ofstream f(dump_nets);
-        f << "net\tpins\thpwl_um\n";
+        f << "net\tpins\thpwl_um\tmst_um\n";
         for (size_t n = 0; n < db.nets.size(); ++n)
-          f << db.nets[n].name << "\t" << db.nets[n].pins.size() << "\t" << db.net_hpwl(int(n)) / double(db.dbu) << "\n";
+          f << db.nets[n].name << "\t" << db.nets[n].pins.size() << "\t" << db.net_hpwl(int(n)) / double(db.dbu) << "\t"
+            << (db.nets[n].pins.size() <= 2000 ? db.net_mst(int(n)) / double(db.dbu) : 0.0) << "\n";
       }
       std::string bad = check_legal(db);
       std::printf("eval %s: %zu cells not placed in it, hpwl %.6g um, legal: %s\n", eval.c_str(), missing,
                   db.hpwl() / double(db.dbu), bad.empty() ? "yes" : bad.c_str());
+      report_congestion();
       if (tm) {
         TimingSummary s = tm->analyze(db);
         std::printf("timing (sta-engine, estimated wire caps): setup WNS %.1f ps, TNS %.1f ps, %d violating\n", s.wns,
@@ -173,6 +185,7 @@ int main(int argc, char** argv) {
     std::string bad = check_legal(db);
     if (!bad.empty()) throw std::runtime_error("placement is not legal: " + bad);
     std::printf("legal: yes\n");
+    report_congestion();
     if (tm) {
       TimingSummary s = tm->analyze(db);
       std::printf("timing (sta-engine, estimated wire caps): setup WNS %.1f ps, TNS %.1f ps, %d violating\n", s.wns,

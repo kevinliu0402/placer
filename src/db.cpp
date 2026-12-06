@@ -7,6 +7,34 @@
 
 namespace pl {
 
+double Db::net_mst(int n) const {
+  const Net& net = nets[size_t(n)];
+  size_t k = net.pins.size();
+  if (k < 2) return 0;
+  std::vector<double> x(k), y(k), best(k, 1e300);
+  std::vector<char> in(k, 0);
+  for (size_t i = 0; i < k; ++i) {
+    x[i] = pin_x(pins[size_t(net.pins[i])]);
+    y[i] = pin_y(pins[size_t(net.pins[i])]);
+  }
+  double total = 0;
+  size_t cur = 0;
+  in[0] = 1;
+  for (size_t step = 1; step < k; ++step) {
+    size_t nxt = k;
+    for (size_t j = 0; j < k; ++j) {
+      if (in[j]) continue;
+      double d = std::abs(x[j] - x[cur]) + std::abs(y[j] - y[cur]);
+      if (d < best[j]) best[j] = d;
+      if (nxt == k || best[j] < best[nxt]) nxt = j;
+    }
+    in[nxt] = 1;
+    total += best[nxt];
+    cur = nxt;
+  }
+  return total;
+}
+
 double Db::net_hpwl(int n) const {
   const Net& net = nets[size_t(n)];
   if (net.pins.size() < 2) return 0;

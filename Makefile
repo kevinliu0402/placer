@@ -5,7 +5,7 @@ STA_DIR  ?= third_party/sta-engine
 
 STA_SRC  := $(STA_DIR)/src/util.cpp $(STA_DIR)/src/liberty.cpp $(STA_DIR)/src/verilog.cpp $(STA_DIR)/src/sdc.cpp $(STA_DIR)/src/sta.cpp
 STA_OBJ  := $(STA_SRC:$(STA_DIR)/src/%.cpp=build/sta_%.o)
-SRC      := src/lefdef.cpp src/db.cpp src/gp.cpp src/legal.cpp src/timing.cpp
+SRC      := src/lefdef.cpp src/db.cpp src/gp.cpp src/legal.cpp src/timing.cpp src/congestion.cpp
 OBJ      := $(SRC:src/%.cpp=build/%.o)
 INC      := -Isrc -I$(STA_DIR)/src
 

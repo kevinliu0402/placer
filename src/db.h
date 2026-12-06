@@ -69,6 +69,9 @@ struct Db {
   // stripes over ASAP7 cells; smaller overlaps leave access points free.)
   bool pins_clear(int c, double x, double y, bool flip) const;
   double net_hpwl(int n) const;
+  // Rectilinear minimum spanning tree length of a net's pins (Prim, O(p^2)), DBU.
+  // Tracks the routed length of clustered many-pin nets better than HPWL.
+  double net_mst(int n) const;
   double hpwl() const;           // sum over nets, DBU
   double weighted_hpwl() const;  // with Net::weight
 };

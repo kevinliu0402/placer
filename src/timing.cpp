@@ -15,29 +15,37 @@
 namespace pl {
 
 namespace {
-// Wire capacitance of a net with p pins and bounding box HPWL (um):
-//   C = k * HPWL * (1 + b * max(0, sqrt(p) - sqrt(3))) + a * (p - 1)   [fF]
-// The sqrt term stands for a Steiner tree being longer than the bounding box
-// on many-pin nets, a for the pin-access stubs. Fitted (R^2 0.997) to the
-// Innovus pre-route extraction of a placement of the 4x-scaled ASAP7 AES core.
-constexpr double kDefaultK = 0.0281, kB = 0.36, kA = 0.030;
+// Wire capacitance of a net with p pins whose pins span a rectilinear minimum
+// spanning tree of length L (um):  C = k * L + a * (p - 1)  [fF]
+// a stands for the pin-access stubs. Fitted to Innovus's pre-route extraction
+// of two placements of the 4x-scaled ASAP7 AES core (one by Innovus, one by this
+// placer); fitted on either and tested on the other it keeps R^2 >= 0.995. An
+// HPWL-based fit does not transfer between them (R^2 0.60): many-pin nets with
+// clustered sinks route much shorter than their bounding box suggests.
+constexpr double kDefaultK = 0.0301, kA = 0.0288;
+constexpr int kMstMaxPins = 2000;  // larger nets (clock, reset) use HPWL; they are ideal or false paths
+
 // Wire delay from the driver to a sink ~ kRc * d * C (ps, um, fF): fitted
 // (R^2 0.80, 43k connections) to the interconnect delays in Innovus's SDF of
-// an Innovus placement of the same design (pre-route extraction). Plain
-// Elmore on the extracted RC trees gives a 1.6x larger k; Innovus's delay
-// calculation (effective capacitance) puts less of the RC on the wire.
-constexpr double kDefaultRc = 0.0108;
+// an Innovus placement of the same design (pre-route extraction), and R^2 0.85
+// on this placer's placement, which was not used in the fit. Plain Elmore on
+// the extracted RC trees gives a larger k; Innovus's delay calculation
+// (effective capacitance) puts less of the RC on the wire.
+constexpr double kDefaultRc = 0.0137;
 constexpr double kLn9 = 2.1972;
+// Wire resistance per um of driver-to-sink distance, from the same extraction
+// (total net R = 52 ohm + 15.2 ohm/um * HPWL, R^2 0.978).
+constexpr double kDefaultRPerUm = 15.2;
 }  // namespace
 
-double TimingModel::wire_cap(int pins, double hpwl_um) const {
-  double f = 1 + kB * std::max(0.0, std::sqrt(double(pins)) - std::sqrt(3.0));
-  return cap_per_um_ * hpwl_um * f + kA * double(pins - 1);
+double TimingModel::wire_cap(int pins, double mst_um) const {
+  return cap_per_um_ * mst_um + kA * double(pins - 1);
 }
 
 TimingModel::TimingModel(const TimingSetup& s, const Db& db) {
   cap_per_um_ = s.cap_per_um > 0 ? s.cap_per_um : kDefaultK;
   rc_k_ = s.rc_k < 0 ? kDefaultRc : s.rc_k;
+  r_per_um_ = s.r_per_um < 0 ? kDefaultRPerUm : s.r_per_um;
   std::string vtext = sta::read_file(s.verilog);
   auto types = sta::cell_types_in_verilog(vtext);
   std::unordered_set<std::string> used(types.begin(), types.end());
@@ -99,7 +107,10 @@ TimingSummary TimingModel::analyze(const Db& db) {
   std::vector<double> cap(nl_->num_nets(), 0.0);
   for (size_t n = 0; n < cap.size(); ++n) {
     int d = sta_net_db_[n];
-    if (d >= 0) cap[n] = wire_cap(int(db.nets[size_t(d)].pins.size()), db.net_hpwl(d) / double(db.dbu));
+    if (d < 0) continue;
+    int p = int(db.nets[size_t(d)].pins.size());
+    double len = p <= kMstMaxPins ? db.net_mst(d) : db.net_hpwl(d);
+    cap[n] = wire_cap(p, len / double(db.dbu));
   }
   timer_->set_wire_cap(cap);
   if (rc_k_ > 0) {
@@ -115,6 +126,8 @@ TimingSummary TimingModel::analyze(const Db& db) {
       ctot[size_t(t.net)] += std::max(lp.rise_cap, lp.fall_cap);
     }
     std::vector<double> d(E.size(), 0.0), sl(E.size(), 0.0);
+    std::vector<double> dist_sum(cap.size(), 0.0);
+    std::vector<int> dist_n(cap.size(), 0);
     for (size_t i = 0; i < E.size(); ++i) {
       const auto& e = E[i];
       if (e.arc) continue;
@@ -123,6 +136,8 @@ TimingSummary TimingModel::analyze(const Db& db) {
       if (a < 0 || b < 0 || n < 0) continue;
       double dist = (std::abs(db.pin_x(db.pins[size_t(a)]) - db.pin_x(db.pins[size_t(b)])) + std::abs(db.pin_y(db.pins[size_t(a)]) - db.pin_y(db.pins[size_t(b)]))) / double(db.dbu);
       d[i] = rc_k_ * dist * ctot[size_t(n)];
+      dist_sum[size_t(n)] += dist;
+      ++dist_n[size_t(n)];
       sl[i] = kLn9 * d[i];
     }
     if (const char* f = std::getenv("PL_DUMP_WIRE")) {  // debug: per-connection model inputs
@@ -139,6 +154,16 @@ TimingSummary TimingModel::analyze(const Db& db) {
       }
     }
     timer_->set_wire_delay(std::move(d), std::move(sl));
+    // Effective capacitance: half the wire cap at the driver, the rest behind
+    // the resistance of the mean driver-to-sink path.
+    if (r_per_um_ > 0) {
+      std::vector<sta::Timer::PiLoad> pi(cap.size());
+      for (size_t n = 0; n < cap.size(); ++n)
+        if (dist_n[n] > 0) pi[n] = {0.5 * cap[n], r_per_um_ * dist_sum[n] / dist_n[n]};
+      timer_->set_net_pi(std::move(pi));
+    } else {
+      timer_->set_net_pi({});
+    }
   }
   timer_->run();
 
@@ -148,6 +173,13 @@ TimingSummary TimingModel::analyze(const Db& db) {
     if (!sta::is_late(ep.kind)) continue;
     auto it = worst.find(ep.vertex);
     if (it == worst.end() || ep.slack < it->second) worst[ep.vertex] = ep.slack;
+  }
+  if (const char* f = std::getenv("PL_DUMP_ENDS")) {  // debug: worst setup slack per endpoint
+    if (FILE* o = std::fopen(f, "w")) {
+      std::fprintf(o, "endpoint\tslack_ps\n");
+      for (auto& [v, sl] : worst) std::fprintf(o, "%s\t%.3f\n", timer_->vertex_name(v).c_str(), sl);
+      std::fclose(o);
+    }
   }
   bool first = true;
   for (auto& [v, sl] : worst) {

@@ -7,6 +7,7 @@
 #include <sstream>
 #include <string>
 
+#include "congestion.h"
 #include "db.h"
 #include "gp.h"
 #include "legal.h"
@@ -254,6 +255,42 @@ int main() {
     CHECK(!check_legal(db).empty());
     set(1, 216, 0, false);  // on the blockage
     CHECK(!check_legal(db).empty());
+  });
+
+  run("net MST length and RUDY congestion map", [&] {
+    Def d = read_def(make_def(40), "t.def");
+    Db db = build_db(lef, d);
+    GpOptions g;
+    g.verbose = false;
+    g.target_density = 0.9;
+    g.bins = 16;
+    global_place(db, g);
+    legalize(db);
+    double mst_sum = 0, hp_sum = 0;
+    for (size_t n = 0; n < db.nets.size(); ++n) {
+      double m = db.net_mst(int(n)), h = db.net_hpwl(int(n));
+      if (db.nets[n].pins.size() == 2) CHECK_NEAR(m, h);  // two pins: MST = HPWL
+      CHECK(m >= h - 1e-6);                                 // a spanning tree is never shorter than HPWL
+      mst_sum += m;
+      hp_sum += h;
+    }
+    CHECK(mst_sum > 0 && hp_sum > 0);
+    // RUDY conserves wire: sum of demand x bin area = sum of each net's
+    // max(HPWL, one row), less the part of boxes that stick out of the core
+    // (the I/O pins sit on the die edge here, so a little is lost).
+    const double u = double(db.dbu), bin = 4 * db.row_h / u;
+    CongestionMap m = rudy(db, bin, 1e9);
+    double mass = 0;
+    for (double v : m.demand) mass += v * bin * bin;
+    double want = 0;
+    for (size_t n = 0; n < db.nets.size(); ++n)
+      if (db.nets[n].pins.size() >= 2) want += std::max(db.net_hpwl(int(n)) / u, db.row_h / u);
+    CHECK(mass <= want + 1e-9);
+    CHECK(mass > 0.98 * want);
+    CHECK(m.peak >= m.p99 && m.p99 >= 0 && m.mean > 0);
+    CHECK(m.over == 0);  // supply far above demand
+    CongestionMap tight = rudy(db, bin, 1e-9);
+    CHECK(tight.over > 0);
   });
 
   run("flow: global + legalize + detailed on a chain; DEF round trip", [&] {

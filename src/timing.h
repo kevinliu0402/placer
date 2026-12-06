@@ -1,7 +1,7 @@
 // Timing of a placement with sta-engine, and timing-driven net weights.
 //
-// Each net gets a lumped wire capacitance from its HPWL and pin count (see
-// wire_cap) at the current cell positions; sta-engine then times the design
+// Each net gets a wire capacitance from its minimum-spanning-tree length and
+// pin count (see wire_cap) at the current cell positions; sta-engine then times the design
 // (NLDM, ideal clocks). Each driver-to-sink connection gets a wire delay
 // k_rc * d * C (d the Manhattan distance in um, C the net's wire plus pin
 // capacitance in fF; k_rc calibrated to Innovus's interconnect delays), and
@@ -29,6 +29,7 @@ struct TimingSetup {
   std::string verilog, top, sdc;
   double cap_per_um = 0;  // k of the wire-cap model; 0 = calibrated default
   double rc_k = -1;       // ps per (um * fF) of the wire-delay model; <0 = calibrated default, 0 = off
+  double r_per_um = -1;   // ohm/um for effective-capacitance driver loads; <0 = default, 0 = lumped load
 };
 
 struct TimingSummary {
@@ -43,7 +44,7 @@ class TimingModel {
   TimingSummary analyze(const Db& db);
   TimingSummary update_net_weights(Db& db, double worst_fraction = 0.10, double max_weight = 1.9);
   double cap_per_um() const { return cap_per_um_; }
-  double wire_cap(int pins, double hpwl_um) const;  // fF
+  double wire_cap(int pins, double mst_um) const;  // fF
   // The worst setup path of the last analyze(), one line per stage.
   std::string worst_path() const;
   // Slack of the worst setup path through any pin of each Db net (NaN if untimed).
@@ -56,6 +57,7 @@ class TimingModel {
   std::unique_ptr<sta::Timer> timer_;
   double cap_per_um_ = 0;
   double rc_k_ = 0;
+  double r_per_um_ = 0;
   std::vector<int> v_pin_;                  // sta vertex -> Db pin (-1: none)
   std::vector<int> sta_net_db_;            // sta net -> Db net (-1: none)
   std::vector<std::vector<int>> db_net_v_;  // Db net -> sta vertices

@@ -37,7 +37,7 @@ netlist.
 | Innovus, wirelength mode | 0 | 231,625 | −948 | −1,019 | 105 s ¹ |
 | Innovus, timing-driven | 0 | 242,498 | −1,015 | −942 | 198 s ¹ |
 | **This placer, wirelength** | **0** | **193,013 (−17%)** | **−918** | −1,158 | **25 s** ² |
-| **This placer, timing-driven** | **0** | **203,226 (−12%)** | **−769** | −1,213 | **26 s** ² |
+| **This placer, timing-driven** | **0** | **202,765 (−12%)** | **−809** | −1,169 | **30 s** ² |
 
 ¹ Innovus on an 8-core i9-11900 server, up to 8 threads.
 ² One thread on a laptop i7-9750H. The two machines differ; the times are
@@ -50,14 +50,16 @@ What the numbers say:
 
 - **Wirelength mode:** routes with 17% less wire than Innovus's wirelength mode,
   with about the same worst slack (−918 vs −948 ps) but 14% worse TNS.
-- **Timing-driven mode:** has the best worst slack of all runs, 179 ps better
-  than Innovus's wirelength mode and 246 ps better than its timing-driven mode.
+- **Timing-driven mode:** has the best worst slack of all runs, 139 ps better
+  than Innovus's wirelength mode and 206 ps better than its timing-driven mode.
   It routes with 12% less wire than Innovus's wirelength mode. Its TNS is
-  19–29% worse than Innovus's.
-- **Seed sensitivity:** TNS depends on the random start of the filler cells. An
-  earlier build with a different random-number mapping gave the timing-driven
-  run a TNS of −1,023 ns, level with Innovus's wirelength mode. WNS stayed
-  within 3 ps (−772 ps). Treat the TNS gap as ±15%.
+  15–24% worse than Innovus's and level with this placer's wirelength mode
+  (−1,169 vs −1,158 ns): the timing model predicted an 18% TNS gain from
+  timing-driven weights, and Innovus does not see it.
+- **Run to run:** a given build and input give the same placement. TNS depends
+  on the random start of the filler cells and on the timing model: earlier
+  builds of the timing-driven mode gave TNS from −1,023 to −1,213 ns and WNS
+  from −769 to −809 ps. Treat the TNS gap as ±15%.
 - **Legality:** every placement passes Innovus `check_place`.
 
 Effect of the target density on the wirelength run, as judged by Innovus:
@@ -115,36 +117,62 @@ slack get their weight multiplied by up to 1.9×.
 ## Timing model
 
 sta-engine times the design using the slow-corner ASAP7 NLDM libraries and the
-SDC in sta-engine's `bench/aes.sdc`. Each net gets estimates derived from the placement:
+SDC in sta-engine's `bench/aes.sdc`. Each net gets estimates derived from the
+placement, fitted to Innovus's pre-route extraction (SPEF) and delay
+calculation (SDF) of two placements of the same design: one by Innovus, one by
+this placer.
 
-- **Wire capacitance:** `C = k·HPWL·(1 + 0.36·max(0, √p − √3)) + 0.03·(p − 1)` fF,
-  with p pins and k = 0.0281 fF/µm. This was fitted to Innovus's pre-route
-  extraction (`scripts/spef_fit.py`, R² 0.997 over 15.5k nets).
-- **Wire delay, driver to each sink:** `0.0108 · d · C` ps, with d the Manhattan
-  distance in µm and C the net capacitance in fF. The slew at the sink is
-  degraded by ln 9 times that delay. The coefficient was fitted to the 43k
-  interconnect delays in Innovus's SDF for the Innovus placement (R² 0.80). It
-  holds at R² 0.77 on this placer's output, which was not used in the fit.
+- **Wire capacitance:** `C = 0.0301·L + 0.0288·(p − 1)` fF, with L the
+  rectilinear minimum spanning tree of the net's pins in µm and p pins. Fitted on
+  either placement and tested on the other, it keeps R² ≥ 0.995 over 15.5k nets,
+  and the total is within 3%.
+- **Wire delay, driver to each sink:** `0.0137 · d · C` ps, with d the Manhattan
+  distance in µm and C the net's wire plus pin capacitance. The slew at the sink
+  is degraded by ln 9 times that delay. Fitted to the 43k interconnect delays in
+  the Innovus placement's SDF (R² 0.80); R² 0.85 on this placer's placement.
+- **Driver load (effective capacitance):** a cell driving a net sees a π load,
+  half the wire cap at the driver and the rest behind the resistance of the mean
+  driver-to-sink path (15.2 Ω/µm). sta-engine replaces the total load with
+  `Ceff = C1 + C2·(1 − (1 − e^(−T/τ))/(T/τ))`, iterated with the cell's slew
+  table (T the output ramp time, τ = R·C2).
 
-Plain Elmore delay on the extracted RC trees (`scripts/spef_elmore.py`) gives a
-coefficient 1.6× larger. Innovus's effective-capacitance delay calculation puts
-less of the RC delay on the wire.
+How the model got there, measured as TNS of six placements against Innovus's
+`time_design`:
 
-Without wire resistance, the model got the worst path wrong:
+| Placement | Innovus (ns) | HPWL caps, lumped load | MST caps + Ceff |
+|---|---:|---:|---:|
+| Innovus, timing-driven | −942 | −1,285 | −917 |
+| Innovus, wirelength | −1,019 | −1,262 | −1,004 |
+| This placer, wirelength d0.9 | −1,158 | −1,111 | −1,130 |
+| This placer, timing-driven d0.9 (earlier build) | −1,213 | −1,064 | −1,041 |
+| This placer, wirelength d1.0 | −1,339 | −1,256 | −1,231 |
+| This placer, wirelength d0.8 | −1,635 | −1,156 | −1,187 |
 
-- Innovus found −964 ps through two 130-pin, 340 µm nets.
-- The model reported −456 ps on a different path.
-- With the RC term, the model picks the same path.
+The first model ranked Innovus's own placements worst; Innovus ranks them best.
+The cause was the wire caps: the HPWL-based fit was 14% high on Innovus's
+placement (50% high on nets with 20+ pins) and accurate on this placer's.
+Innovus clusters the sinks of many-pin nets, so their routes are much shorter
+than their bounding boxes; the spanning tree sees that and HPWL does not. With
+MST caps and effective capacitance, the ranking matches Innovus except for two
+neighbor swaps (Spearman 0.89), and four of the six TNS values are within 3%.
 
-What remains: the model still ranks placements differently from Innovus. Its
-TNS for Innovus's placements is about 15% worse than for this placer's, while
-Innovus reports the opposite. The wire estimates match per connection, so the
-gap is in how cell delays respond to slow input slews and large RC loads
-(Innovus uses effective capacitance; sta-engine uses the lumped load).
-The wire-delay term matters for timing-driven placement. With wire caps only
-(no RC term), the timing-driven run made Innovus's result worse than the
-wirelength run: WNS −1,359 ps and TNS −1,309 ns. With the RC term, WNS improves
-by about 150 ps; TNS does not improve.
+Earlier steps, for the record: without wire resistance the model found a
+different worst path (−456 ps) from Innovus (−964 ps through two 130-pin,
+340 µm nets); with the RC term it finds the same path. With wire caps only, the
+timing-driven run made Innovus's result worse than the wirelength run (WNS
+−1,359 ps, TNS −1,309 ns).
+
+## Routing demand
+
+`placer` reports RUDY routing demand after placement (and in `-eval`): each
+net's wire spread over its bounding box, summed on bins of 4 rows. On this AES
+floorplan (30% utilization) the peak is 13–16 µm of wire per µm² for every
+placement, Innovus's and this placer's, against about 32 µm/µm² of M2–M7 track
+supply before power stripes. Innovus's global routing reports no hotspots on any
+of them. `-route_supply S` also reports the share of bins above S.
+
+The same report was used to screen P&R trials of this design at densities 0.3–0.7
+(peak 11.7–17.6 µm/µm²): none was congestion-limited.
 
 ## Build and test
 
@@ -168,9 +196,15 @@ build/placer -lef lef/asap7sc7p5t_28_R_4x_220121a.lef \
 # timing report and timing-driven mode: add the netlist, libraries and SDC
 build/placer ... -lib a.lib -lib b.lib ... -verilog design.v -top aes -sdc aes.sdc [-td]
 
-# judge an existing placement (HPWL, legality, timing; -path prints the worst path)
+# judge an existing placement (HPWL, legality, routing demand, timing;
+# -path prints the worst path)
 build/placer -lef ... -def floorplan.def -eval placed.def [timing options] [-path]
 ```
+
+Timing-model options: `-rc_k K` (wire-delay coefficient, ps per µm·fF; 0 turns
+wire delay off), `-r_per_um R` (Ω/µm for effective capacitance; 0 uses the
+lumped load), `-route_supply S` (µm/µm² for the routing-demand report).
+`-dump_nets FILE` writes each net's pins, HPWL and spanning-tree length.
 
 `-pin_obs LAYER` treats the special-net wires on LAYER as pin obstructions.
 `-preroute_obs LAYER` treats them as placement blockages.
