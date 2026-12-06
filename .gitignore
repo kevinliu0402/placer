@@ -1,0 +1,6 @@
+build/
+work/
+lef/
+*.def
+!tests/**/*.def
+__pycache__/

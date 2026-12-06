@@ -1,0 +1,94 @@
+// Placement database built from LEF + DEF. All coordinates in DEF database
+// units (DBU). A cell's (x, y) is its lower-left corner.
+#pragma once
+#include <string>
+#include <vector>
+
+#include "lefdef.h"
+
+namespace pl {
+
+struct Cell {
+  std::string name;   // as in the DEF (escaped)
+  int comp = -1;      // index into Def::comps, -1 for I/O pins and blockages
+  double w = 0, h = 0;
+  double x = 0, y = 0;
+  bool fixed = false;
+  bool flip = false;  // FS orientation (mirrored about the x axis)
+};
+
+struct Pin {
+  std::string name;  // LEF pin name ("" for an I/O pin)
+  int cell = -1;
+  int net = -1;
+  double dx = 0, dy = 0;  // offset from the lower-left corner in orientation N
+  std::vector<std::pair<double, double>> xspans;  // x extent of each pin shape, from the lower-left corner
+};
+
+struct Net {
+  std::string name;
+  std::vector<int> pins;
+  double weight = 1;
+};
+
+// One placement row: a run of sites at height y. Rows are cut into segments
+// where fixed cells or blockages cover them.
+struct Segment {
+  double xl = 0, xh = 0;
+};
+struct Row {
+  double y = 0, h = 0;
+  double x0 = 0, site_w = 0;  // site origin and pitch
+  bool flip = false;
+  std::vector<Segment> segs;
+};
+
+struct Db {
+  long dbu = 1000;
+  Rect die, core;  // core = bounding box of the rows
+  std::vector<Cell> cells;
+  std::vector<Pin> pins;
+  std::vector<Net> nets;
+  std::vector<Row> rows;
+  std::vector<std::vector<int>> cell_pins;
+  std::vector<int> movable;  // indices of movable cells
+  // Shapes no signal pin may overlap (e.g. power stripes above the pin layer
+  // that would block pin access). Cells may sit under them otherwise.
+  std::vector<Rect> pin_obs;
+  double row_h = 0, site_w = 0;
+
+  double pin_x(const Pin& p) const { return cells[size_t(p.cell)].x + p.dx; }
+  double pin_y(const Pin& p) const {
+    const Cell& c = cells[size_t(p.cell)];
+    return c.y + (c.flip ? c.h - p.dy : p.dy);
+  }
+  // True if no signal pin of cell c is blocked by a pin obstruction when the
+  // cell is at (x, y) with orientation flip. A pin is blocked when one of its
+  // shapes spans the full width of an obstruction it overlaps. (This matches
+  // every pin-access violation Innovus check_place reported for M3 power
+  // stripes over ASAP7 cells; smaller overlaps leave access points free.)
+  bool pins_clear(int c, double x, double y, bool flip) const;
+  double net_hpwl(int n) const;
+  double hpwl() const;           // sum over nets, DBU
+  double weighted_hpwl() const;  // with Net::weight
+};
+
+struct BuildOptions {
+  int skip_net_degree = 0;  // nets with more pins are left out of placement (0 = keep all)
+  // Special-net (power) wires on these layers become placement obstructions,
+  // like Innovus' place_detail_preroute_as_obs: e.g. vertical M3 stripes that
+  // would block access to M1 cell pins underneath.
+  std::vector<std::string> preroute_obs_layers;
+  // Special-net wires on these layers must not cover a signal pin (the cell
+  // itself may overlap them): the precise form of the rule above.
+  std::vector<std::string> pin_obs_layers;
+};
+
+// Movable: every unplaced or PLACED component. FIXED components, I/O pins and
+// placement blockages are fixed. Rows get their segments from the fixed objects.
+Db build_db(const Lef& lef, const Def& def, BuildOptions opt = {});
+
+// Copies cell positions back to DEF components (status PLACED, orientation from flip).
+std::vector<DefComp> placed_comps(const Db& db, const Def& def);
+
+}  // namespace pl
