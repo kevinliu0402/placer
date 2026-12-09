@@ -11,6 +11,7 @@
 // (B2B) net model solved by conjugate gradients.
 #pragma once
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "db.h"
@@ -27,6 +28,9 @@ struct GpOptions {
   double init_lambda_ratio = 8e-5;
   unsigned seed = 1;
   bool verbose = true;
+  bool gpu = false;       // run the Nesterov loop on the GPU (CUDA build, make GPU=1)
+  bool gpu_fp64 = false;  // GPU in double precision instead of float
+  bool profile = false;   // time wirelength / density / DCT phases (synchronizes the GPU)
   // Called when the overflow first drops below each value (descending); the
   // callback may change net weights. Cell positions in the Db are current.
   std::vector<double> checkpoints;
@@ -38,6 +42,9 @@ struct GpResult {
   double overflow = 0;
   double hpwl = 0;
   double seconds = 0;
+  double nesterov_seconds = 0;           // the Nesterov loop alone (after B2B, fillers, grid)
+  double t_wl = 0, t_density = 0, t_dct = 0;  // with profile
+  std::string device;                    // "cpu" or the GPU name
 };
 
 GpResult global_place(Db& db, const GpOptions& opt);

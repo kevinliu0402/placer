@@ -174,6 +174,94 @@ of them. `-route_supply S` also reports the share of bins above S.
 The same report was used to screen P&R trials of this design at densities 0.3–0.7
 (peak 11.7–17.6 µm/µm²): none was congestion-limited.
 
+## GPU global placement (CUDA)
+
+`make GPU=1` adds a CUDA build of the Nesterov loop (`src/gp_gpu.cu`), in the
+style of DREAMPlace. `-gpu` runs it in float and `-gpu_fp64` in double. The
+algorithm is the same as on the CPU: same model, schedules, step estimate and
+stop rule. The start point (B2B), fillers and density-grid setup stay on the
+CPU, and so do legalization and detailed placement. The loop's arrays live on
+the GPU; only the step length, HPWL and overflow come back each iteration.
+
+| Step | GPU |
+|---|---|
+| WA wirelength gradient, HPWL | one warp per net (shuffle reductions), atomic adds into the cell gradient |
+| density map | one thread per object, atomic adds into the bins |
+| Poisson solve | the same DCT as dense matrix products, with cuBLAS GEMM |
+| field gather, preconditioner, Nesterov update, clamping | one thread per object |
+| step-length estimate, overflow | block reductions |
+
+Two changes mattered for speed:
+
+- **One warp per net** instead of one thread per net. The clock and reset nets
+  (hundreds of pins) left one thread doing all the work.
+- **Per-pin math in the working precision** instead of double. On a T4, fp64 runs
+  at 1/32 the fp32 rate.
+
+Together these cut the AES loop from 6.5 s to 0.7 s.
+
+The measurements below ran on a free Colab Tesla T4 (CUDA 13.0). The CPU numbers
+come from the same machine (2-core Xeon at 2.0 GHz, one thread).
+`scripts/gpu_bench.sh` runs the whole set, and
+[bench/gpu_t4.csv](bench/gpu_t4.csv) has every run. The synthetic designs come
+from `scripts/gen_synth.py`: ASAP7 cells at 60% utilization, local nets of
+2–5 pins plus a few nets of 20–60 pins. They measure speed only; they are not
+real netlists.
+
+**AES** (the public floorplan from the course flow: 12,069 cells, 12,113 nets,
+128×128 bins, density 0.9):
+
+| | Nesterov loop | Iterations | ms / iteration | Wirelength / density / DCT (s) | Final HPWL (µm), legal |
+|---|---:|---:|---:|---|---:|
+| CPU | 19.9 s | 942 | 21.1 | 3.67 / 3.98 / 10.73 | 149,988, yes |
+| GPU fp32 | 0.77 s | 982 | 0.78 | 0.25 / 0.24 / 0.09 † | 150,921, yes |
+| GPU fp64 | 2.34 s | 976 | 2.40 | 1.34 / 0.20 / 0.62 | 151,477, yes |
+
+† From a separate run with `-profile`, which synchronizes after each step.
+
+On this design the GPU loop is **26× faster**. The final HPWL (after
+legalization and detailed placement) is 0.6% above the CPU's.
+
+**Scaling** (synthetic designs; bins chosen automatically):
+
+| Cells | Bins | GPU iterations | GPU loop | GPU ms / iter | CPU ms / iter | Speedup per iteration | Without the DCT |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 20,000 | 256×256 | 407 | 0.43 s | 1.06 | 101 | 95× | 22× |
+| 50,000 | 256×256 | 414 | 0.66 s | 1.59 | 124 | 78× | 35× |
+| 100,000 | 512×512 | 458 | 1.47 s | 3.21 | 881* | 274× | 44× |
+| 200,000 | 512×512 | 533 | 2.77 s | 5.20 | 1,089* | 209× | 59× |
+| 500,000 | 512×512 | 516 | 6.16 s | 11.9 | 1,321* | 111× | 58× |
+| 1,000,000 | 512×512 | 530 | 12.7 s | 23.9 | 1,969* | 82× | 67× |
+
+\* First 60 iterations only. A full CPU run at this size takes too long; the
+first iterations also include setup, so the figure is slightly high.
+
+At 20k and 50k cells, the final HPWL with the GPU is within 0.1% of the CPU
+run: 300,304 vs 300,070 µm, and 1,071,890 vs 1,070,880 µm. Every GPU
+placement above passes the placer's legality check.
+
+How to read these numbers:
+
+- **The DCT inflates the speedup.** On the CPU the DCT is a dense O(M³) matrix
+  product. It is already half the CPU loop at 128 bins and most of it at 256
+  and 512 bins. A fast
+  O(M² log M) DCT on the CPU would shrink the gap. The "Without the DCT"
+  column compares only the wirelength and density steps, which are the same
+  algorithm on both: 22–35× up to 50k cells, 58–67× from 200k cells up.
+- **The rest of the flow now dominates the run time.** At 1M cells the GPU
+  loop takes 13 s, but the CPU B2B start takes about 320 s and detailed
+  placement plus DEF output about 1,090 s. These are the next steps to move
+  or speed up.
+- **GPU runs are not bit-reproducible.** Atomic float adds change the summation
+  order. Three fp32 runs on AES ended at 150,797–150,939 µm. The same CPU code
+  also gives 149,988 µm on the Colab Xeon and 151,193 µm on a Mac, so
+  differences under about 1% are noise. fp64 did not improve the result
+  (151,477 µm) and is 3× slower, so fp32 is the default.
+- **Not checked in Innovus.** These placements were not judged by Innovus:
+  the P&R cluster was not reachable for this work. The AES numbers here use the
+  placer's own HPWL and legality check, on a different (public) floorplan from
+  the Innovus comparison above.
+
 ## Build and test
 
 ```bash
@@ -182,6 +270,7 @@ cd placer
 make            # build/placer
 make test       # unit tests on a small generated design (no external files)
 make sanitize   # the same tests with ASan + UBSan
+make GPU=1      # with the CUDA global placer (needs nvcc + cuBLAS; CUDA_ARCH=sm_75 by default)
 scripts/fetch_asap7_lef.sh   # public ASAP7 LEFs into lef/
 ```
 
@@ -205,6 +294,10 @@ Timing-model options: `-rc_k K` (wire-delay coefficient, ps per µm·fF; 0 turns
 wire delay off), `-r_per_um R` (Ω/µm for effective capacitance; 0 uses the
 lumped load), `-route_supply S` (µm/µm² for the routing-demand report).
 `-dump_nets FILE` writes each net's pins, HPWL and spanning-tree length.
+
+`-gpu` runs global placement on the GPU (`make GPU=1` build), `-gpu_fp64` in
+double. `-profile` prints the Nesterov loop's time split; `-max_iters N` caps
+its iterations.
 
 `-pin_obs LAYER` treats the special-net wires on LAYER as pin obstructions.
 `-preroute_obs LAYER` treats them as placement blockages.
@@ -230,4 +323,5 @@ and `scripts/sdf_wire_fit.py`.
   via-access analysis.
 - **Timing:** single corner, ideal clocks, no buffering or sizing. Placement
   does not change the netlist.
-- **Threads:** single-threaded.
+- **Threads:** the CPU path is single-threaded. With `-gpu`, only the Nesterov
+  loop runs on the GPU.

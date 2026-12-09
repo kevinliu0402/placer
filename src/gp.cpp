@@ -1,11 +1,14 @@
 #include "gp.h"
 
+#include "gp_gpu.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
+#include <stdexcept>
 
 namespace pl {
 
@@ -402,11 +405,99 @@ GpResult global_place(Db& db, const GpOptions& opt) {
     fixed_py[p] = db.pin_y(db.pins[p]);
   }
 
+  if (opt.gpu) {
+    std::string why;
+    if (!gpu_available(&why)) throw std::runtime_error("-gpu: " + why);
+    NesterovInput in;
+    in.nm = nm;
+    in.N = N;
+    for (const Obj& o : obj) {
+      in.w.push_back(o.w);
+      in.h.push_back(o.h);
+      in.sw.push_back(o.sw);
+      in.sh.push_back(o.sh);
+      in.scale.push_back(o.scale);
+      in.area.push_back(o.area);
+      in.npins.push_back(o.npins);
+    }
+    in.ux = ux_;
+    in.uy = uy_;
+    in.pvar = pvar;
+    in.poffx = poff_x;
+    in.poffy = poff_y;
+    in.fixx = fixed_px;
+    in.fixy = fixed_py;
+    in.net_start.push_back(0);
+    for (const Net& net : db.nets) {
+      for (int p : net.pins) in.net_pins.push_back(p);
+      in.net_start.push_back(int(in.net_pins.size()));
+      in.net_w.push_back(net.weight);
+    }
+    in.M = M;
+    in.gxl = g.xl;
+    in.gyl = g.yl;
+    in.bw = g.bw;
+    in.bh = g.bh;
+    in.W = g.W;
+    in.H = g.H;
+    in.fixed = g.fixed;
+    in.cxl = db.core.xl;
+    in.cxh = db.core.xh;
+    in.cyl = db.core.yl;
+    in.cyh = db.core.yh;
+    in.target = opt.target_density;
+    in.mov_area = mov_area;
+    in.init_lambda_ratio = opt.init_lambda_ratio;
+    in.stop_overflow = opt.stop_overflow;
+    in.max_iters = opt.max_iters;
+    in.verbose = opt.verbose;
+    in.fp64 = opt.gpu_fp64;
+    in.dbu = double(db.dbu);
+    in.checkpoints = opt.checkpoints;
+    if (opt.on_checkpoint)
+      in.on_checkpoint = [&](const std::vector<double>& X, const std::vector<double>& Y, double tau,
+                             std::vector<double>& net_w) {
+        for (size_t i = 0; i < nm; ++i) {
+          Cell& c = db.cells[size_t(obj[i].cell)];
+          c.x = X[i] - c.w / 2;
+          c.y = Y[i] - c.h / 2;
+        }
+        opt.on_checkpoint(db, tau);
+        for (size_t n = 0; n < db.nets.size(); ++n) net_w[n] = db.nets[n].weight;
+      };
+    NesterovOutput out;
+    nesterov_gpu(in, out, opt.profile);
+    for (size_t i = 0; i < nm; ++i) {
+      Cell& c = db.cells[size_t(obj[i].cell)];
+      c.x = out.ux[i] - c.w / 2;
+      c.y = out.uy[i] - c.h / 2;
+    }
+    res.iters = out.iters;
+    res.overflow = out.overflow;
+    res.hpwl = db.hpwl();
+    res.nesterov_seconds = out.seconds;
+    res.t_wl = out.t_wl;
+    res.t_density = out.t_density;
+    res.t_dct = out.t_dct;
+    res.device = out.device + (opt.gpu_fp64 ? " fp64" : " fp32");
+    res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (opt.verbose)
+      std::printf("  global done (%s): %d iterations, overflow %.3f, hpwl %.5g um, Nesterov %.2f s, total %.1f s\n",
+                  res.device.c_str(), res.iters, res.overflow, res.hpwl / double(db.dbu), res.nesterov_seconds,
+                  res.seconds);
+    return res;
+  }
+
+  using sclk = std::chrono::steady_clock;
+  auto lap = [](sclk::time_point t) { return std::chrono::duration<double>(sclk::now() - t).count(); };
+  double t_wl = 0, t_den = 0, t_dct = 0;
+
   double gamma = 0;
   std::vector<double> pinx, piny, ex_, ey_;
   // gradient of the weighted WA wirelength at (X, Y) into (gx, gy) for movable cells
   auto wl_grad = [&](const std::vector<double>& X, const std::vector<double>& Y, std::vector<double>& gx,
                      std::vector<double>& gy) {
+    auto tw = sclk::now();
     std::fill(gx.begin(), gx.end(), 0.0);
     std::fill(gy.begin(), gy.end(), 0.0);
     for (const Net& net : db.nets) {
@@ -450,18 +541,24 @@ GpResult global_place(Db& db, const GpOptions& opt) {
         }
       }
     }
+    if (opt.profile) t_wl += lap(tw);
   };
 
   // density: deposit, solve, gradient for all objects; returns overflow
   auto density_grad = [&](const std::vector<double>& X, const std::vector<double>& Y, std::vector<double>& gx,
                           std::vector<double>& gy) {
+    auto td = sclk::now();
     std::fill(g.mov.begin(), g.mov.end(), 0.0);
     for (size_t i = 0; i < N; ++i) {
       const Obj& o = obj[i];
       g.for_overlap(X[i] - o.sw / 2, Y[i] - o.sh / 2, X[i] + o.sw / 2, Y[i] + o.sh / 2,
                     [&](size_t k, double ov) { g.mov[k] += ov * o.scale; });
     }
+    if (opt.profile) t_den += lap(td);
+    td = sclk::now();
     g.solve();
+    if (opt.profile) t_dct += lap(td);
+    td = sclk::now();
     for (size_t i = 0; i < N; ++i) {
       const Obj& o = obj[i];
       double fx = 0, fy = 0;
@@ -472,6 +569,7 @@ GpResult global_place(Db& db, const GpOptions& opt) {
       gx[i] = -fx;  // the field pushes cells apart: gradient of the energy is -q * E
       gy[i] = -fy;
     }
+    if (opt.profile) t_den += lap(td);
   };
 
   // overflow from real cells only (fillers excluded)
@@ -543,6 +641,7 @@ GpResult global_place(Db& db, const GpOptions& opt) {
   };
 
   // initial lambda from the gradient magnitudes
+  auto t_nesterov = sclk::now();
   double tau = overflow_of(ux_, uy_);
   set_gamma(tau);
   wl_grad(ux_, uy_, wgx, wgy);
@@ -633,6 +732,11 @@ GpResult global_place(Db& db, const GpOptions& opt) {
     if (tau < opt.stop_overflow) break;
     if (!std::isfinite(hp)) break;
   }
+  res.nesterov_seconds = lap(t_nesterov);
+  res.t_wl = t_wl;
+  res.t_density = t_den;
+  res.t_dct = t_dct;
+  res.device = "cpu";
   write_back(ux_, uy_);
   if (std::getenv("PL_DEBUG")) {  // where is the remaining overflow?
     std::vector<double>& m = g.t1;
@@ -663,8 +767,8 @@ GpResult global_place(Db& db, const GpOptions& opt) {
   res.hpwl = db.hpwl();
   res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   if (opt.verbose)
-    std::printf("  global done: %d iterations, overflow %.3f, hpwl %.5g um, %.1f s\n", it, tau,
-                res.hpwl / double(db.dbu), res.seconds);
+    std::printf("  global done (cpu): %d iterations, overflow %.3f, hpwl %.5g um, Nesterov %.2f s, total %.1f s\n", it,
+                tau, res.hpwl / double(db.dbu), res.nesterov_seconds, res.seconds);
   return res;
 }
 

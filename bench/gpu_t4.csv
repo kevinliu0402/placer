@@ -1,0 +1,34 @@
+# scripts/gpu_bench.sh on a Colab Tesla T4 (CUDA 13.0) and its 2-core Xeon @ 2.0 GHz (CPU runs, one thread).
+# run: cpu / gpu (fp32) / gpu_prof (fp32, -profile -no_detail) / fp64 (-gpu_fp64 -profile -no_detail) / cpu60 (60 Nesterov iterations, -no_detail)
+# seconds are the Nesterov loop only; wl/density/dct only for -profile runs; final_hpwl_um after legalization (+ detailed placement unless -no_detail)
+design,cells,run,iterations,nesterov_s,ms_per_iter,wl_s,density_s,dct_s,final_hpwl_um,legal
+aes,12069,cpu,942,19.892,21.12,3.673,3.980,10.729,149988,yes
+aes,12069,gpu,982,0.77,0.78,,,,150921,yes
+aes,12069,gpu_prof,973,0.794,0.82,0.250,0.241,0.089,150797,yes
+aes,12069,fp64,976,2.341,2.40,1.343,0.199,0.616,151477,yes
+synth,20000,gpu,407,0.43,1.06,,,,300304,yes
+synth,20000,gpu_prof,405,0.439,1.08,0.052,0.145,0.120,311890,yes
+synth,20000,fp64,402,1.464,3.64,0.682,0.115,0.568,310938,yes
+synth,20000,cpu,404,40.845,101.10,2.289,1.941,35.416,300070,yes
+synth,20000,cpu60,60,7.405,123.42,0.400,0.336,6.476,1205870,yes
+synth,50000,gpu,414,0.66,1.59,,,,1071890,yes
+synth,50000,gpu_prof,415,0.669,1.61,0.108,0.228,0.104,1158920,yes
+synth,50000,fp64,414,2.665,6.44,1.679,0.203,0.563,1161490,yes
+synth,50000,cpu,409,50.702,123.97,6.679,4.807,36.045,1070880,yes
+synth,50000,cpu60,60,7.649,127.48,1.035,0.731,5.413,4660610,yes
+synth,100000,gpu,458,1.47,3.21,,,,2877940,yes
+synth,100000,gpu_prof,460,1.492,3.24,0.228,0.524,0.267,3083120,yes
+synth,100000,fp64,467,8.773,18.79,3.630,0.459,4.233,3106250,yes
+synth,100000,cpu60,60,52.876,881.27,2.425,1.880,47.438,13424200,yes
+synth,200000,gpu,533,2.77,5.20,,,,7891400,yes
+synth,200000,gpu_prof,527,2.802,5.32,0.493,0.982,0.297,9394820,yes
+synth,200000,fp64,532,14.756,27.74,8.167,0.860,4.750,9448090,yes
+synth,200000,cpu60,60,65.361,1089.35,5.838,4.036,53.104,37587700,yes
+synth,500000,gpu,516,6.16,11.94,,,,29815300,yes
+synth,500000,gpu_prof,513,6.268,12.22,1.433,2.016,0.283,35829700,yes
+synth,500000,fp64,516,27.549,53.39,19.007,1.749,4.444,35972000,yes
+synth,500000,cpu60,60,79.281,1321.35,14.639,8.919,49.585,148646000,yes
+synth,1000000,gpu,530,12.69,23.94,,,,83047600,yes
+synth,1000000,gpu_prof,531,12.803,24.11,3.340,3.952,0.295,103065000,yes
+synth,1000000,fp64,530,51.542,97.25,38.970,3.301,4.574,102979000,yes
+synth,1000000,cpu60,60,118.115,1968.58,37.514,17.861,50.147,420516000,yes

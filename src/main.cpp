@@ -2,6 +2,7 @@
 //
 //   placer -lef cells.lef [-lef ...] -def floorplan.def -out placed.def
 //          [-density 1.0] [-bins N] [-overflow 0.1] [-no_detail] [-seed N] [-quiet]
+//          [-gpu | -gpu_fp64] [-profile]  Nesterov loop on the GPU (make GPU=1); phase timers
 //          [-preroute_obs LAYER]...   power wires on LAYER are placement obstructions
 //          [-pin_obs LAYER]...        power wires on LAYER must not cover a signal pin
 //          timing-driven (uses sta-engine):
@@ -10,6 +11,7 @@
 //          scores another tool's placement (cell positions from placed.def,
 //          nets from floorplan.def): HPWL, legality, timing. -dump_nets f.tsv
 //          writes each net's pin count and HPWL.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -32,7 +34,7 @@ namespace {
 
 void usage() {
   std::cerr << "usage: placer -lef <cells.lef>... -def <floorplan.def> -out <placed.def>\n"
-               "              [-density D] [-bins N] [-overflow T] [-no_detail] [-seed N] [-quiet]\n"
+               "              [-density D] [-bins N] [-overflow T] [-no_detail] [-seed N] [-quiet] [-gpu|-gpu_fp64] [-profile]\n"
                "              [-preroute_obs LAYER]... [-pin_obs LAYER]... [-route_supply S]\n"
                "              [-lib <lib>... -verilog <net.v> -top <module> -sdc <file.sdc>] [-td] [-cap_per_um C] [-rc_k K (0 = no wire RC)] [-r_per_um R (0 = lumped load)]\n"
                "       placer -lef <cells.lef>... -def <floorplan.def> -eval <placed.def> [-dump_nets nets.tsv] [-path] [timing options]\n";
@@ -70,6 +72,10 @@ int main(int argc, char** argv) {
     else if (a == "-overflow") gp.stop_overflow = std::stod(val());
     else if (a == "-seed") gp.seed = unsigned(std::stoul(val()));
     else if (a == "-no_detail") detail = false;
+    else if (a == "-gpu") gp.gpu = true;
+    else if (a == "-gpu_fp64") gp.gpu = gp.gpu_fp64 = true;
+    else if (a == "-profile") gp.profile = true;
+    else if (a == "-max_iters") gp.max_iters = std::stoi(val());
     else if (a == "-quiet") gp.verbose = false;
     else if (a == "-lib") libs.push_back(val());
     else if (a == "-verilog") verilog = val();
@@ -163,6 +169,11 @@ int main(int argc, char** argv) {
       };
     }
     GpResult g = global_place(db, gp);
+    if (gp.profile)
+      std::printf("profile (%s): Nesterov %.3f s over %d iterations = %.2f ms/iter; wirelength %.3f s, density %.3f s, "
+                  "DCT %.3f s\n",
+                  g.device.c_str(), g.nesterov_seconds, g.iters, 1e3 * g.nesterov_seconds / std::max(1, g.iters),
+                  g.t_wl, g.t_density, g.t_dct);
     LegalResult l = legalize(db);
     double hp_legal = db.hpwl();
     std::printf("legalize: %d failed, avg displacement %.3f um, max %.3f um, hpwl %.5g um, %.2f s\n", l.failed,
