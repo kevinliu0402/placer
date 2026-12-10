@@ -118,6 +118,7 @@ void Lef::read_text(const std::string& text, const std::string& file) {
         p.name = c.next();
         bool power = false, have = false;
         int ports = 0;
+        std::string layer;
         Rect bb;
         while (!(c.peek() == "END" && c.peek(1) == p.name)) {
           if (c.done()) throw std::runtime_error(file + ": PIN " + p.name + " is not closed");
@@ -127,6 +128,8 @@ void Lef::read_text(const std::string& text, const std::string& file) {
             power = u == "POWER" || u == "GROUND";
           } else if (x == "PORT") {
             ++ports;
+          } else if (x == "LAYER" && ports == 1) {
+            layer = c.next();
           } else if (x == "RECT" && ports == 1) {
             if (c.peek() == "MASK") {
               c.next();
@@ -135,6 +138,7 @@ void Lef::read_text(const std::string& text, const std::string& file) {
             double a = c.number(), b = c.number(), d = c.number(), e = c.number();
             Rect r{std::min(a, d), std::min(b, e), std::max(a, d), std::max(b, e)};
             p.xspans.push_back({r.xl, r.xh});
+            p.shapes.push_back({layer, r});
             if (!have) {
               bb = r;
               have = true;

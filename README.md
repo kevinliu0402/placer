@@ -95,7 +95,9 @@ take the row orientation (N/FS). Fixed cells (welltaps), placement blockages
 and I/O pins cut the rows into segments.
 
 **Pin access.** The floorplan has 22 vertical M3 power stripes. A cell is
-illegal if one of its signal pins is fully covered across a stripe's width.
+illegal if one of its signal pins is fully covered across a stripe's width,
+or if a pin on M2 has less than two wire widths outside a stripe (see
+[Scan-chain reordering](#scan-chain-reordering)).
 That rule reproduces exactly the 31 `check_place` violations Innovus reported
 on an earlier run: all of them were RESETN/SETN pins of the async-reset
 flip-flops. After legalization, about 60 cells move to the nearest clear spot, and
@@ -262,6 +264,81 @@ How to read these numbers:
   placer's own HPWL and legality check, on a different (public) floorplan from
   the Innovus comparison above.
 
+## Scan-chain reordering
+
+Synthesis threads the scan flops into chains before anyone knows where they
+will sit. After placement those chains zig-zag across the die. With
+`-scandef`, the placer reads the scan DEF and handles this the way a P&R flow
+does:
+
+1. **Place without the scan wiring.** The flops' scan inputs and the
+   scan-enable net are left out of placement, like Innovus
+   `place_global_ignore_scan`. Pins left out are still checked for pin access.
+2. **Reorder the chains after detailed placement.** It builds one short route
+   through all reorderable flops of a partition (nearest neighbour, then 2-opt
+   and or-opt). It cuts that route into pieces of the original chain lengths
+   and gives each piece, in the better direction, to the chain whose scan-in
+   and last flop it fits best. Then it improves each chain on its own.
+   `-scan_within` keeps every flop in its own chain.
+3. **Write the result.** `-scandef_out` writes the scan DEF for the new order.
+   `-scan_eco` writes an Innovus script that reconnects scan inputs only
+   (`disconnect_pin` / `connect_pin` on SI); logic is untouched. Each chain
+   keeps its scan-in, its scan-out and its last flop, so the scan-out
+   connection never changes.
+
+The current order is read from the netlist (from each scan-in, follow the
+net into the next flop's scan input), not from the scan DEF's file order.
+`scripts/scan_check.py` does the same walk on any netlist: every chain must
+reach its scan-out, and every flop must be visited once.
+
+**Test design.** The same AES RTL as above, synthesized by Genus with scan
+(synchronous reset, 8 chains): 2,987 scan flops, chains of 373–374, one
+partition. Floorplan at 30% utilization. Innovus judged every case on the
+same steps as the Results section. The full table is in
+[bench/scan_aes.csv](bench/scan_aes.csv).
+
+| Placement | Scan order | Routed wire (eGR, µm) | WNS (ps) | TNS (ns) | check_place |
+|---|---|---:|---:|---:|---:|
+| Innovus `place_design` (reorder on) | Innovus ¹ | 491,735 | −1,402 | −1,145 | 0 |
+| This placer, scan nets in placement | Genus | 463,458 | −1,362 | −1,103 | 0 |
+| This placer, scan ignored | Genus | 685,160 | −1,349 | −1,151 | 0 |
+| This placer, scan ignored | **reordered, within chains** | 426,060 | −1,289 | −1,022 | 0 |
+| This placer, scan ignored | **reordered, across chains** | **417,019** | **−1,289** | −1,024 | 0 |
+
+¹ In this flow Innovus's scan reorder reported 0 floating scan bits and
+changed nothing, both inside `place_design` and as `reorder_scan` on this
+placer's placement. The same message is in the logs of the course flow's
+scan runs. I did not find the cause.
+
+What the numbers say:
+
+- **Reordering is what makes ignoring scan pay off.** Left in Genus order,
+  the scan-ignored placement routes 685k µm. Reordered, it routes 417k µm:
+  39% less on the same placement. Scan wire alone, by the placer's hop
+  distance, goes from 293,543 µm to 19,000 µm.
+- **It beats keeping the scan nets in placement:** 10% less routed wire and
+  7% better TNS. Compared with Innovus's placement of the same design, it has
+  15% less routed wire and 11% better TNS.
+- **Why timing improves too.** On these flops the scan output is QN, which
+  also drives logic. Long scan wires load real paths.
+- **Within vs across chains.** Moving flops between chains saves 2% more
+  wire; timing is the same.
+- **The measurement agrees with Innovus.** On one placement, Innovus reported
+  the Genus-order scan wire as 287,567 µm and the placer 287,485 µm (0.03%).
+- **Every rewired netlist passes the chain check:** Innovus applied the ECO
+  and wrote the netlist, and `scan_check.py` found 8 complete chains with all
+  2,987 flops.
+
+**Pin access on scan flops.** The scan flop (SDFH) has D, SI and SE on M2,
+and the first runs had 261 `check_place` pin-access violations. A pin on M2
+under an M3 stripe is now blocked unless at least two wire widths of it are
+uncovered, which is room for a via up. That rule matched all 393 violations on
+two placements with no false alarms. The final placements have none.
+
+Not covered: timing is pre-CTS with ideal clocks, so scan-shift hold is not
+checked; Modus ATPG was not rerun on the reordered chains, although the new
+scan DEF is written for it; one design.
+
 ## Build and test
 
 ```bash
@@ -299,6 +376,12 @@ lumped load), `-route_supply S` (µm/µm² for the routing-demand report).
 double. `-profile` prints the Nesterov loop's time split; `-max_iters N` caps
 its iterations.
 
+`-scandef F` reads scan chains: placement ignores the scan wiring
+(`-scan_keep` keeps it), and the scan wire is reported. `-scan_reorder` (or
+`-scan_within`) reorders the chains after placement; `-scandef_out` and
+`-scan_eco` write the new scan DEF and the Innovus rewiring script.
+`-scan_enable PORT` names the scan-enable port (default `scan_en`).
+
 `-pin_obs LAYER` treats the special-net wires on LAYER as pin obstructions.
 `-preroute_obs LAYER` treats them as placement blockages.
 
@@ -319,8 +402,8 @@ and `scripts/sdf_wire_fit.py`.
 
 - **Design tested:** one design at low utilization (30%). No congestion-driven
   spreading (cell inflation) and no macros.
-- **Pin access:** only the full-span-on-stripe rule above. No routing-track or
-  via-access analysis.
+- **Pin access:** only the two stripe rules above, fitted to Innovus's
+  violations on ASAP7. No routing-track analysis.
 - **Timing:** single corner, ideal clocks, no buffering or sizing. Placement
   does not change the netlist.
 - **Threads:** the CPU path is single-threaded. With `-gpu`, only the Nesterov

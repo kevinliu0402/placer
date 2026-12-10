@@ -1,9 +1,11 @@
 #include "db.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace pl {
 
@@ -50,16 +52,39 @@ double Db::net_hpwl(int n) const {
   return (xh - xl) + (yh - yl);
 }
 
+// Metal number of a layer name ("M2" -> 2), 0 if it is not a metal layer.
+int metal(const std::string& layer) {
+  if (layer.size() < 2 || (layer[0] != 'M' && layer[0] != 'm')) return 0;
+  for (size_t i = 1; i < layer.size(); ++i)
+    if (!std::isdigit(static_cast<unsigned char>(layer[i]))) return 0;
+  return std::stoi(layer.substr(1));
+}
+
 bool Db::pins_clear(int c, double x, double y, bool flip) const {
   if (pin_obs.empty()) return true;
   const Cell& cell = cells[size_t(c)];
-  for (int p : cell_pins[size_t(c)]) {
-    const Pin& pin = pins[size_t(p)];
+  std::vector<const Pin*> all;
+  for (int p : cell_pins[size_t(c)]) all.push_back(&pins[size_t(p)]);
+  if (size_t(c) < cell_unrouted.size())
+    for (int p : cell_unrouted[size_t(c)]) all.push_back(&unrouted_pins[size_t(p)]);
+  for (const Pin* pp : all) {
+    const Pin& pin = *pp;
     double py = y + (flip ? cell.h - pin.dy : pin.dy);
     for (const Rect& r : pin_obs) {
       if (py <= r.yl || py >= r.yh) continue;
       for (auto& [a, b] : pin.xspans)
         if (x + a <= r.xl && x + b >= r.xh) return false;
+    }
+    for (const Pin::Shape& s : pin.shapes) {  // via room on the layer below
+      double covered = 0;
+      bool below = false;
+      for (size_t k = 0; k < pin_obs.size(); ++k) {
+        const Rect& r = pin_obs[k];
+        if (pin_obs_layer[k] != s.layer + 1 || s.layer == 0 || py <= r.yl || py >= r.yh) continue;
+        double ov = std::min(x + s.xh, r.xh) - std::max(x + s.xl, r.xl);
+        if (ov > 0) covered += ov, below = true;
+      }
+      if (below && (s.xh - s.xl) - covered < 2 * s.h) return false;
     }
   }
   return true;
@@ -206,11 +231,15 @@ Db build_db(const Lef& lef, const Def& def, BuildOptions opt) {
 
   for (const SpecialWire& w : def.special_wires)
     if (std::find(opt.pin_obs_layers.begin(), opt.pin_obs_layers.end(), w.layer) != opt.pin_obs_layers.end())
-      db.pin_obs.push_back(w.r);
+      db.pin_obs.push_back(w.r), db.pin_obs_layer.push_back(metal(w.layer));
 
   // nets
+  std::unordered_set<std::string> ignore_pin, ignore_net(opt.ignore_nets.begin(), opt.ignore_nets.end());
+  std::vector<Pin> unrouted;
+  for (const auto& [c, p] : opt.ignore_pins) ignore_pin.insert(c + "/" + p);
   for (const DefNet& dn : def.nets) {
     if (dn.use == "POWER" || dn.use == "GROUND") continue;
+    if (ignore_net.count(dn.name)) continue;
     Net net;
     net.name = dn.name;
     std::vector<Pin> pins;
@@ -224,13 +253,21 @@ Db build_db(const Lef& lef, const Def& def, BuildOptions opt) {
         auto it = comp_cell.find(k.comp);
         if (it == comp_cell.end()) throw std::runtime_error("net " + dn.name + ": unknown component " + k.comp);
         p.cell = it->second;
+        bool ignored = !ignore_pin.empty() && ignore_pin.count(k.comp + "/" + k.pin);
         const Macro* m = cell_macro[size_t(p.cell)];
         int pi = m->pin_index(k.pin);
         if (pi < 0) continue;  // power pin
         p.name = k.pin;
         p.dx = std::round(m->pins[size_t(pi)].x * u);
         for (auto& [a, b] : m->pins[size_t(pi)].xspans) p.xspans.push_back({std::round(a * u), std::round(b * u)});
+        for (const auto& s : m->pins[size_t(pi)].shapes)
+          p.shapes.push_back({metal(s.layer), std::round(s.r.xl * u), std::round(s.r.xh * u), std::round(s.r.h() * u)});
         p.dy = std::round(m->pins[size_t(pi)].y * u);
+        if (ignored) {
+          p.name = k.pin;
+          unrouted.push_back(p);
+          continue;
+        }
       }
       pins.push_back(p);
     }
@@ -246,6 +283,10 @@ Db build_db(const Lef& lef, const Def& def, BuildOptions opt) {
   }
   db.cell_pins.assign(db.cells.size(), {});
   for (size_t p = 0; p < db.pins.size(); ++p) db.cell_pins[size_t(db.pins[p].cell)].push_back(int(p));
+  db.unrouted_pins = std::move(unrouted);
+  db.cell_unrouted.assign(db.cells.size(), {});
+  for (size_t p = 0; p < db.unrouted_pins.size(); ++p)
+    db.cell_unrouted[size_t(db.unrouted_pins[p].cell)].push_back(int(p));
 
   // row segments: subtract fixed objects with area
   for (Row& r : db.rows) {

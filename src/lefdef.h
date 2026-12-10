@@ -22,6 +22,11 @@ struct MacroPin {
   double x = 0, y = 0;  // pin center relative to the macro origin, microns, orientation N
   Rect box;             // bounding box of the first port's shapes, same frame
   std::vector<std::pair<double, double>> xspans;  // x extent of each shape of the first port
+  struct Shape {
+    std::string layer;
+    Rect r;
+  };
+  std::vector<Shape> shapes;  // every shape of the first port, with its layer
 };
 
 struct Macro {

@@ -23,6 +23,11 @@ struct Pin {
   int net = -1;
   double dx = 0, dy = 0;  // offset from the lower-left corner in orientation N
   std::vector<std::pair<double, double>> xspans;  // x extent of each pin shape, from the lower-left corner
+  struct Shape {
+    int layer = 0;  // metal number (M2 -> 2), 0 for other layers
+    double xl = 0, xh = 0, h = 0;  // x extent from the lower-left corner, and height (wire width)
+  };
+  std::vector<Shape> shapes;
 };
 
 struct Net {
@@ -51,10 +56,15 @@ struct Db {
   std::vector<Net> nets;
   std::vector<Row> rows;
   std::vector<std::vector<int>> cell_pins;
+  // Pins left out of the nets (BuildOptions::ignore_pins), kept so that pin
+  // access is still checked for them. Not in any net and not in cell_pins.
+  std::vector<Pin> unrouted_pins;
+  std::vector<std::vector<int>> cell_unrouted;
   std::vector<int> movable;  // indices of movable cells
   // Shapes no signal pin may overlap (e.g. power stripes above the pin layer
   // that would block pin access). Cells may sit under them otherwise.
   std::vector<Rect> pin_obs;
+  std::vector<int> pin_obs_layer;  // metal number of each pin_obs shape
   double row_h = 0, site_w = 0;
 
   double pin_x(const Pin& p) const { return cells[size_t(p.cell)].x + p.dx; }
@@ -67,6 +77,10 @@ struct Db {
   // shapes spans the full width of an obstruction it overlaps. (This matches
   // every pin-access violation Innovus check_place reported for M3 power
   // stripes over ASAP7 cells; smaller overlaps leave access points free.)
+  // A pin shape on the metal layer just below the obstruction (M2 under M3)
+  // is also blocked when less than two wire widths of it are left uncovered:
+  // there is no room for a via up. (Fitted to every pin-access violation
+  // Innovus reported for ASAP7 scan flops, whose D/SI/SE pins are on M2.)
   bool pins_clear(int c, double x, double y, bool flip) const;
   double net_hpwl(int n) const;
   // Rectilinear minimum spanning tree length of a net's pins (Prim, O(p^2)), DBU.
@@ -85,6 +99,10 @@ struct BuildOptions {
   // Special-net wires on these layers must not cover a signal pin (the cell
   // itself may overlap them): the precise form of the rule above.
   std::vector<std::string> pin_obs_layers;
+  // Left out of placement (like Innovus place_global_ignore_scan): these
+  // (component, pin) connections and these nets.
+  std::vector<std::pair<std::string, std::string>> ignore_pins;
+  std::vector<std::string> ignore_nets;
 };
 
 // Movable: every unplaced or PLACED component. FIXED components, I/O pins and

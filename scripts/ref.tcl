@@ -1,6 +1,10 @@
 # Innovus reference and judge for the placer (Innovus 21.1, Stylus). Run from
 # the P&R work directory of a flow that has saved floorplan.db:
 #   PL_MODE=export|wl|td|eval PL_OUT=<dir> [PL_DEF=<placed def>] innovus -stylus -files ref.tcl
+# Scan designs: PL_SCANDEF=<scan DEF> reads the chains. In wl/td mode Innovus then
+# reorders them during placement. In eval mode, PL_ECO=<tcl> applies a scan
+# reorder ECO (placer -scan_eco), or PL_REORDER=1 lets Innovus reorder the chains
+# at the given placement; either way the netlist is written to <out>/eval.v.
 source ../../input/project_setup.tcl
 source ../../code/tcl/adam_flow_procs.tcl
 set_asap7_units
@@ -27,6 +31,10 @@ if {$mode == "export"} {
 }
 set t0 [clock milliseconds]
 if {$mode == "wl" || $mode == "td"} {
+  if {[info exists env(PL_SCANDEF)]} {
+    read_def $env(PL_SCANDEF)
+    set_db place_global_reorder_scan true
+  }
   if {$mode == "wl"} {
     eval_legacy {setPlaceMode -timingDriven false}
   } else {
@@ -37,6 +45,16 @@ if {$mode == "wl" || $mode == "td"} {
   write_def $out/placed.def
 } elseif {$mode == "eval"} {
   read_def $env(PL_DEF)
+  if {[info exists env(PL_SCANDEF)]} {
+    read_def $env(PL_SCANDEF)
+    if {[info exists env(PL_ECO)]} {
+      source $env(PL_ECO)
+    } elseif {[info exists env(PL_REORDER)]} {
+      reorder_scan
+    }
+    report_scan_chain > $out/scan_chains.rpt
+    write_netlist $out/eval.v
+  }
 }
 check_place $out/check_place.rpt
 route_early_global

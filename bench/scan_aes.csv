@@ -1,0 +1,10 @@
+# Scan-chain reorder on AES with scan (Genus syncrst+scan8: 2,987 SDFH flops, 8 chains of 373-374, one partition),
+# density 0.30 floorplan, placer -density 0.9 -bins 128 -pin_obs M3. Innovus 21.1 judged each case with ref.tcl eval
+# (early global route, time_design -pre_cts, slow corner, 1 GHz ideal clocks). scan_um is the placer's hop-distance metric.
+placement,scan_order,placer_hpwl_um_without_scan,scan_um,innovus_egr_wire_um,wns_ps,tns_ns,check_place_violations,chains_traced
+placer_scan_nets_kept,genus,272788,54453,463458,-1362,-1102.7,0,
+placer_scan_ignored,genus,231183,293543,685160,-1349,-1151.2,0,8/8 2987 flops
+placer_scan_ignored,placer_within_chains,231183,28800,426060,-1289,-1021.8,0,8/8 2987 flops
+placer_scan_ignored,placer_across_chains,231183,19000,417019,-1289,-1023.9,0,8/8 2987 flops
+placer_scan_ignored,innovus_reorder_scan,231183,293543,685160,-1349,-1151.2,0,8/8 2987 flops
+innovus_place_design_reorder_on,innovus,,,491735,-1402,-1144.7,0,

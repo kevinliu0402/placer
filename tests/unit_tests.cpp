@@ -3,6 +3,10 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <map>
+#include <algorithm>
+#include <numeric>
+#include <set>
 #include <random>
 #include <sstream>
 #include <string>
@@ -11,6 +15,7 @@
 #include "db.h"
 #include "gp.h"
 #include "legal.h"
+#include "scan.h"
 #include "lefdef.h"
 
 using namespace pl;
@@ -181,6 +186,29 @@ int main() {
     CHECK(plain.rows[0].segs.size() == 1);
   });
 
+  run("pin obstructions: an M2 pin needs two wire widths outside an M3 stripe", [&] {
+    // the same INV, with pin A as a 30 x 10 DBU M2 shape at x 50..80
+    std::string text = kLef;
+    text.replace(text.find("LAYER M1 ;\n        RECT 0.05 0.2 0.15 0.8 ;"),
+                 std::string("LAYER M1 ;\n        RECT 0.05 0.2 0.15 0.8 ;").size(), "LAYER M2 ;\n        RECT 0.05 0.5 0.08 0.51 ;");
+    Lef l2;
+    l2.read_text(text, "m2.lef");
+    Def d = read_def(make_def(4), "t.def");
+    BuildOptions o;
+    o.pin_obs_layers = {"M3"};  // stripe x 2019..2069
+    Db db = build_db(l2, d, o);
+    CHECK(!db.pins_clear(0, 1980, 0, false));  // A at 2030..2060: fully under it
+    CHECK(!db.pins_clear(0, 1955, 0, false));  // A at 2005..2035: 14 left uncovered < 20
+    CHECK(db.pins_clear(0, 1945, 0, false));   // A at 1995..2025: 24 uncovered
+    CHECK(db.pins_clear(0, 1000, 0, false));   // nowhere near
+    // a pin left out of placement (scan input) is still checked
+    o.ignore_pins = {{"u0", "A"}};
+    Db ig = build_db(l2, d, o);
+    CHECK(ig.cell_unrouted[0].size() == 1);
+    CHECK(!ig.pins_clear(0, 1980, 0, false));
+    CHECK(ig.pins_clear(0, 1945, 0, false));
+  });
+
   run("pin obstructions: pins_clear, repair after legalization, checker", [&] {
     Def d = read_def(make_def(120), "t.def");
     BuildOptions o;
@@ -334,6 +362,154 @@ int main() {
     double spread = density_overflow(db, 1.0, 16);
     CHECK(piled > 0.9);
     CHECK(spread < 0.05);
+  });
+
+
+  // The test netlist is a chain in -> u0 -> ... -> out; read it as one scan
+  // chain with A as scan input and Y as scan output.
+  auto chain_scandef = [](int n, const std::vector<int>& file_order, int chains = 1) {
+    std::ostringstream o;
+    o << "VERSION 5.5 ;\nDESIGN chain ;\nSCANCHAINS " << chains << " ;\n";
+    size_t per = file_order.size() / size_t(chains);
+    for (int c = 0; c < chains; ++c) {
+      o << "- c" << c << "\n  + START PIN in\n  + FLOATING\n";
+      for (size_t j = per * size_t(c); j < per * size_t(c + 1); ++j)
+        o << "    u" << file_order[j] << " ( IN A ) ( OUT Y )\n";
+      o << "  + PARTITION p0 MAXBITS " << n << "\n  + STOP PIN out ;\n";
+    }
+    o << "END SCANCHAINS\nEND DESIGN\n";
+    return o.str();
+  };
+  auto scatter = [](Db& db, unsigned seed) {
+    std::mt19937 rng(seed);
+    for (int c : db.movable) {
+      db.cells[size_t(c)].x = double(432 + 216 * int(rng() % 45));
+      db.cells[size_t(c)].y = double(1080 * int(rng() % 10));
+    }
+  };
+
+  run("scandef: read, write, read back", [&] {
+    std::vector<int> ord = {3, 1, 0, 2};
+    ScanDef s = read_scandef(chain_scandef(4, ord) + "# comment\n", "t.scandef");
+    CHECK(s.design == "chain" && s.chains.size() == 1);
+    const ScanChain& c = s.chains[0];
+    CHECK(c.start_comp == "PIN" && c.start_pin == "in" && c.stop_comp == "PIN" && c.stop_pin == "out");
+    CHECK(c.floating.size() == 4 && c.floating[0].comp == "u3" && c.floating[0].in_pin == "A" &&
+          c.floating[0].out_pin == "Y");
+    CHECK(c.partition == "p0" && c.maxbits == 4);
+    ScanDef b = read_scandef(write_scandef(s));
+    CHECK(b.chains.size() == 1 && b.chains[0].floating.size() == 4 && b.chains[0].floating[3].comp == "u2");
+    ScanDef cp = read_scandef(
+        "SCANCHAINS 1 ;\n- x + START PIN in + COMMONSCANPINS ( IN A ) ( OUT Y ) + ORDERED u0 u1 + STOP PIN out ;\n"
+        "END SCANCHAINS\n");
+    CHECK(cp.chains[0].ordered.size() == 1 && cp.chains[0].ordered[0][1].comp == "u1" &&
+          cp.chains[0].ordered[0][1].in_pin == "A");
+  });
+
+  run("scan: the netlist order is traced, not the file order", [&] {
+    Def d = read_def(make_def(6), "t.def");
+    Db db = build_db(lef, d);
+    Scan sc = build_scan(lef, d, db, read_scandef(chain_scandef(6, {4, 2, 0, 5, 1, 3})));
+    CHECK(sc.order.size() == 1 && sc.order[0].blocks.size() == 6);
+    bool in_order = true;
+    for (size_t j = 0; j < 6; ++j)
+      in_order = in_order && sc.flops[size_t(sc.order[0].blocks[j][0])].names.comp == "u" + std::to_string(j);
+    CHECK(in_order);
+    // all cells at one point: only the two port hops remain
+    for (int c : db.movable) db.cells[size_t(c)].x = 5400, db.cells[size_t(c)].y = 5400;
+    double len = sc.total_length(db);
+    CHECK(len > 10800 && len < 14000);  // in (0,5400) -> cells -> out (10800,5400), plus pin offsets
+  });
+
+  run("scan: ignore drops scan inputs and scan-enable nets from placement", [&] {
+    Def d = read_def(make_def(6), "t.def");
+    ScanIgnore ig = scan_ignore(d, read_scandef(chain_scandef(6, {0, 1, 2, 3, 4, 5})), "in");
+    CHECK(ig.pins.size() == 6 && ig.nets.size() == 1 && ig.nets[0] == "n0");
+    BuildOptions o;
+    o.ignore_pins = ig.pins;
+    o.ignore_nets = ig.nets;
+    Db db = build_db(lef, d, o);
+    CHECK(db.nets.size() == 1 && db.nets[0].name == "n6");  // only the hop into the scan-out port is left
+    CHECK(db.movable.size() == 6);
+  });
+
+  run("scan reorder within a chain: shorter, same flops, last flop kept", [&] {
+    const int n = 40;
+    Def d = read_def(make_def(n), "t.def");
+    Db db = build_db(lef, d);
+    scatter(db, 7);
+    std::vector<int> ord(n);
+    std::iota(ord.begin(), ord.end(), 0);
+    Scan sc = build_scan(lef, d, db, read_scandef(chain_scandef(n, ord)));
+    double before = sc.total_length(db);
+    ReorderOptions ro;
+    ro.across_chains = false;
+    ReorderResult r = reorder_scan(db, sc, ro);
+    CHECK_NEAR(r.before, before);
+    CHECK(r.after < 0.5 * r.before);
+    CHECK_NEAR(r.after, sc.total_length(db));
+    std::set<int> seen;
+    for (const auto& b : sc.order[0].blocks) seen.insert(b[0]);
+    CHECK(seen.size() == size_t(n) && sc.order[0].blocks.size() == size_t(n));
+    CHECK(sc.flops[size_t(sc.order[0].blocks.back()[0])].names.comp == "u39");
+    // apply the ECO to the netlist and trace the chain: in -> every flop once -> out
+    std::string eco = innovus_eco(d, sc);
+    std::map<std::string, std::string> a_net;  // flop -> net on its A (scan input)
+    for (int i = 0; i < n; ++i) a_net["u" + std::to_string(i)] = "n" + std::to_string(i);
+    std::istringstream es(eco);
+    std::string line;
+    int disc = 0, conn = 0;
+    while (std::getline(es, line)) {
+      if (line.rfind("disconnect_pin", 0) == 0) ++disc;
+      if (line.rfind("connect_pin", 0) != 0) continue;
+      ++conn;
+      auto inst = line.substr(line.find('{') + 1, line.find('}') - line.find('{') - 1);
+      auto net = line.substr(line.rfind('{') + 1, line.rfind('}') - line.rfind('{') - 1);
+      CHECK(line.find("-pin A ") != std::string::npos);
+      a_net[inst] = net;
+    }
+    CHECK(disc == conn && conn > 0);
+    std::string cur = "n0";  // driven by PIN in; net n<i+1> is driven by u<i>/Y
+    std::vector<std::string> walk;
+    for (int step = 0; step < n; ++step) {
+      std::string next;
+      for (auto& [f, net] : a_net)
+        if (net == cur) next = f;
+      if (next.empty()) break;
+      walk.push_back(next);
+      cur = "n" + std::to_string(std::stoi(next.substr(1)) + 1);
+    }
+    CHECK(walk.size() == size_t(n) && std::set<std::string>(walk.begin(), walk.end()).size() == size_t(n));
+    CHECK(cur == "n" + std::to_string(n));  // the last flop drives the scan-out net
+    for (size_t j = 0; j < walk.size(); ++j)
+      CHECK(walk[j] == sc.flops[size_t(sc.order[0].blocks[j][0])].names.comp);
+    // the scan DEF for the new order lists every flop once
+    ScanDef back = read_scandef(scandef_for_order(sc));
+    CHECK(back.chains[0].floating.size() == size_t(n) && back.chains[0].floating.back().comp == "u39");
+  });
+
+  run("scan reorder across chains: chain sizes and last flops kept", [&] {
+    const int n = 40;
+    Def d = read_def(make_def(n), "t.def");
+    Db db = build_db(lef, d);
+    scatter(db, 11);
+    std::vector<int> ord(n);
+    std::iota(ord.begin(), ord.end(), 0);
+    std::shuffle(ord.begin(), ord.end(), std::mt19937(3));
+    Scan sc = build_scan(lef, d, db, read_scandef(chain_scandef(n, ord, 4)));  // file order (no stitched nets)
+    std::vector<std::string> lasts;
+    for (const auto& o : sc.order) lasts.push_back(sc.flops[size_t(o.blocks.back()[0])].names.comp);
+    ReorderResult r = reorder_scan(db, sc);
+    CHECK(r.after < r.before);
+    std::set<int> seen;
+    bool sizes = true, kept = true;
+    for (size_t k = 0; k < sc.order.size(); ++k) {
+      sizes = sizes && sc.order[k].blocks.size() == 10;
+      kept = kept && sc.flops[size_t(sc.order[k].blocks.back()[0])].names.comp == lasts[k];
+      for (const auto& b : sc.order[k].blocks) seen.insert(b[0]);
+    }
+    CHECK(sizes && kept && seen.size() == size_t(n));
+    CHECK(r.moved_between_chains > 0);
   });
 
   std::printf("\n%d checks, %d failed\n", g_checks, g_fail);

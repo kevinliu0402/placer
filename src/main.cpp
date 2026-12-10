@@ -23,6 +23,7 @@
 #include "db.h"
 #include "congestion.h"
 #include "gp.h"
+#include "scan.h"
 #include "legal.h"
 #include "lefdef.h"
 #include "timing.h"
@@ -35,6 +36,8 @@ namespace {
 void usage() {
   std::cerr << "usage: placer -lef <cells.lef>... -def <floorplan.def> -out <placed.def>\n"
                "              [-density D] [-bins N] [-overflow T] [-no_detail] [-seed N] [-quiet] [-gpu|-gpu_fp64] [-profile]\n"
+               "              [-scandef chains.scandef [-scan_enable scan_en] [-scan_keep]\n"
+               "               [-scan_reorder|-scan_within] [-scandef_out F] [-scan_eco F.tcl]]\n"
                "              [-preroute_obs LAYER]... [-pin_obs LAYER]... [-route_supply S]\n"
                "              [-lib <lib>... -verilog <net.v> -top <module> -sdc <file.sdc>] [-td] [-cap_per_um C] [-rc_k K (0 = no wire RC)] [-r_per_um R (0 = lumped load)]\n"
                "       placer -lef <cells.lef>... -def <floorplan.def> -eval <placed.def> [-dump_nets nets.tsv] [-path] [timing options]\n";
@@ -53,6 +56,8 @@ int main(int argc, char** argv) {
   BuildOptions bopt;
   bool detail = true, td = false, paths = false;
   double cap_per_um = 0, rc_k = -1, route_supply = 0, r_per_um = -1;
+  std::string scandef_in, scandef_out, scan_eco, scan_enable = "scan_en";
+  bool scan_reorder = false, scan_within = false, scan_keep = false;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto val = [&]() -> std::string {
@@ -89,6 +94,13 @@ int main(int argc, char** argv) {
     else if (a == "-r_per_um") r_per_um = std::stod(val());
     else if (a == "-preroute_obs") bopt.preroute_obs_layers.push_back(val());
     else if (a == "-pin_obs") bopt.pin_obs_layers.push_back(val());
+    else if (a == "-scandef") scandef_in = val();
+    else if (a == "-scan_enable") scan_enable = val();
+    else if (a == "-scan_reorder") scan_reorder = true;
+    else if (a == "-scan_within") scan_reorder = scan_within = true;
+    else if (a == "-scan_keep") scan_keep = true;
+    else if (a == "-scandef_out") scandef_out = val();
+    else if (a == "-scan_eco") scan_eco = val();
     else {
       usage();
       return 2;
@@ -108,6 +120,17 @@ int main(int argc, char** argv) {
     Lef lef;
     for (const auto& f : lefs) lef.read_text(sta::read_file(f), f);
     Def def = read_def(sta::read_file(def_in), def_in);
+    ScanDef sdef;
+    if (!scandef_in.empty()) {
+      sdef = read_scandef(sta::read_file(scandef_in), scandef_in);
+      if (!scan_keep) {  // place without the scan connections, as Innovus place_global_ignore_scan
+        ScanIgnore ig = scan_ignore(def, sdef, scan_enable);
+        bopt.ignore_pins = ig.pins;
+        bopt.ignore_nets = ig.nets;
+        std::printf("scan: %zu chains; placement ignores %zu scan inputs and %zu scan-enable nets\n",
+                    sdef.chains.size(), ig.pins.size(), ig.nets.size());
+      }
+    }
     Db db = build_db(lef, def, bopt);
     std::printf("design %s: %zu movable cells, %zu nets, %zu pins, %zu rows, core %.1f x %.1f um\n",
                 def.design.c_str(), db.movable.size(), db.nets.size(), db.pins.size(), db.rows.size(),
@@ -124,6 +147,29 @@ int main(int argc, char** argv) {
                   m.mean);
       if (route_supply > 0) std::printf(", %.2f%% of bins over supply %.3f", 100 * m.over, route_supply);
       std::printf("\n");
+    };
+    // scan report and (optionally) reorder at the current positions
+    auto scan_step = [&]() {
+      if (scandef_in.empty()) return;
+      Scan sc = build_scan(lef, def, db, sdef);
+      size_t nf = sc.flops.size();
+      std::printf("scan: %zu flops in %zu chains, scan wire (hop distance) %.1f um in the netlist order\n", nf,
+                  sc.order.size(), sc.total_length(db) / double(db.dbu));
+      if (!scan_reorder) return;
+      ReorderOptions ro;
+      ro.across_chains = !scan_within;
+      ReorderResult r = reorder_scan(db, sc, ro);
+      std::printf("scan reorder (%s): %.1f -> %.1f um (%.1f%%), %d flops moved between chains, %.2f s\n",
+                  scan_within ? "within chains" : "across chains", r.before / double(db.dbu), r.after / double(db.dbu),
+                  100.0 * (r.after - r.before) / r.before, r.moved_between_chains, r.seconds);
+      for (size_t k = 0; k < sc.order.size(); ++k) {
+        size_t n = 0;
+        for (const auto& b : sc.order[k].blocks) n += b.size();
+        std::printf("  chain %s: %zu flops, %.1f um\n", sc.def.chains[k].name.c_str(), n,
+                    sc.chain_length(db, int(k)) / double(db.dbu));
+      }
+      if (!scandef_out.empty()) std::ofstream(scandef_out) << scandef_for_order(sc);
+      if (!scan_eco.empty()) std::ofstream(scan_eco) << innovus_eco(def, sc);
     };
     if (!eval.empty()) {
       Def placed = read_def(sta::read_file(eval), eval);
@@ -158,6 +204,7 @@ int main(int argc, char** argv) {
                     s.tns, s.violating);
         if (paths) std::printf("%s", tm->worst_path().c_str());
       }
+      scan_step();
       return 0;
     }
     if (td) {
@@ -202,6 +249,7 @@ int main(int argc, char** argv) {
       std::printf("timing (sta-engine, estimated wire caps): setup WNS %.1f ps, TNS %.1f ps, %d violating\n", s.wns,
                   s.tns, s.violating);
     }
+    scan_step();
     std::ofstream(def_out) << write_def(def, placed_comps(db, def));
     std::printf("hpwl %.6g um, global %.1f s (%d iterations), total %.1f s -> %s\n", db.hpwl() / double(db.dbu),
                 g.seconds, g.iters, since(t0), def_out.c_str());
