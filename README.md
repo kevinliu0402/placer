@@ -335,9 +335,52 @@ under an M3 stripe is now blocked unless at least two wire widths of it are
 uncovered, which is room for a via up. That rule matched all 393 violations on
 two placements with no false alarms. The final placements have none.
 
-Not covered: timing is pre-CTS with ideal clocks, so scan-shift hold is not
-checked; Modus ATPG was not rerun on the reordered chains, although the new
-scan DEF is written for it; one design.
+### Sign-off of the reordered chains
+
+Shorter scan wiring only counts if the chip still works and still tests. Each
+netlist Innovus wrote after the rewiring went through four checks. The Genus
+order went through the same checks as a control. Full numbers are in
+[bench/scan_signoff_aes.csv](bench/scan_signoff_aes.csv).
+
+| Check | Genus order | Reordered, across chains | Reordered, within chains |
+|---|---|---|---|
+| LEC vs original, scan enable = 0 (Conformal) | 3,027 / 3,027 equivalent | **3,027 / 3,027** | **3,027 / 3,027** |
+| LEC vs original, no constraint | equivalent | 2,980 flops differ | 2,967 flops differ |
+| Modus scan-chain trace | 8 chains, 2,987 bits | 8 chains, 2,987 bits | 8 chains, 2,987 bits |
+| ATPG coverage, stuck-at / transition | 99.99% / 86.79% | 99.99% / 86.84% | 99.99% / 86.84% |
+| Patterns (stuck-at + transition) | 324 + 673 | 322 + 671 | 322 + 676 |
+| VCS serial-shift simulation | 997 / 997 pass, 0 miscompares | **993 / 993, 0** | **998 / 998, 0** |
+| Hold-failing scan inputs after CTS | 1,825 | 2,404 | 2,461 |
+| Hold cells added by Innovus's optimizer | 1,444 | 1,239 | 1,535 |
+| Hold-failing scan inputs left by the optimizer | 0 | 2 (worst −17.7 ps) | 10 (worst −50.0 ps) |
+| Hand-placed hold buffers (ECO) | 0 | 2 | 11 |
+| Final hold violations / placement violations | 0 / 0 | **0 / 0** | **0 / 0** |
+
+What each check shows:
+
+- **LEC.** With scan enable tied to 0, the rewired netlist is logically
+  identical to the original: same 40 outputs and 2,987 flops. Without the
+  constraint, the flops whose scan input moved come out different, so the
+  check does see the rewiring.
+- **ATPG and simulation.** Modus rebuilt the test model from the rewired
+  netlist and found 8 complete chains. Coverage is the same as the original.
+  Every pattern was shifted through all chains in gate-level simulation, with
+  zero miscompares.
+- **Hold.** Shorter scan hops have less delay, so more scan-shift paths fail
+  hold after the clock tree is built. Across-chain order still needs 14% fewer
+  hold cells than the Genus order.
+- **The optimizer left a few paths.** Innovus's hold fixer, run twice, left 2
+  (across) and 10 (within) scan-shift paths. Its reason was "no legal
+  location". Each one starts at a control flop (round counter, control
+  register) that setup optimization had upsized, feeding a flop right next to
+  it. A hold buffer placed by hand in front of each failing scan input fixed
+  them, and placement stays legal.
+- **Setup after all fixes:** −1 ps (Genus), −5 ps (across), −9 ps (within),
+  with shift and capture both timed at 1 GHz.
+
+Not covered: the hold check is after CTS, not after routing; pattern
+simulation is zero-delay; the hold-buffer ECO netlists were not put back
+through LEC and ATPG (the buffers only add delay on scan inputs); one design.
 
 ## Build and test
 

@@ -1,0 +1,12 @@
+# Sign-off checks of the scan orders in bench/scan_aes.csv (same AES scan design and placement).
+# LEC: Conformal 21.2, original Genus netlist vs the netlist Innovus wrote after the ECO (scripts/scan_lec.sh).
+# ATPG: Modus 22.12 on that netlist, stuck-at then transition (launch-off-capture), with the Genus pin
+# assignment; patterns simulated in VCS, serial format (every pattern shifted through the chains), zero delay.
+# Hold: Innovus CTS (ccopt) with the course flow's settings, then opt_design -post_cts and -hold, a second
+# hold pass that may overlap cells, then a hold buffer (HB2xp67) on each SI pin still failing (scripts/ref.tcl
+# PL_CTS/PL_HOLD2/PL_HOLD_ECO). Slow corner, 1 GHz; shift and capture are both timed at 1 GHz.
+# hold_* columns count endpoints at scan inputs (SI) with negative hold slack; ps.
+scan_order,lec_functional_equiv,lec_scan_nonequiv,modus_chains,stuckat_cov_pct,transition_cov_pct,patterns,sim_tests_passed,sim_miscompares,hold_si_viol_after_cts,hold_si_wns_after_cts_ps,hold_cells_optimizer,hold_si_viol_after_optimizer,hold_si_wns_after_optimizer_ps,hold_eco_buffers,hold_si_viol_final,check_place_final,setup_wns_final_ps
+genus,3027/3027,0,8 x 373-374 (2987 bits),99.99,86.79,324+673,997/997,0,1825,-72.8,1444,0,0.3,0,0,0,-1
+placer_across_chains,3027/3027,2980,8 x 373-374 (2987 bits),99.99,86.84,322+671,993/993,0,2404,-76.7,1239,2,-17.7,2,0,0,-5
+placer_within_chains,3027/3027,2967,8 x 373-374 (2987 bits),99.99,86.84,322+676,998/998,0,2461,-87.8,1535,10,-50.0,11,0,0,-9
