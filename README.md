@@ -72,6 +72,50 @@ Effect of the target density on the wirelength run, as judged by Innovus:
 
 0.9 is the default for these runs (`-density 0.9`).
 
+### More designs
+
+Two more designs went through the same flow (Genus + Innovus, ASAP7, 1 GHz)
+and the same judging as AES, each at 30% and 60% utilization. Every placement
+in this table passes `check_place`, and early global routing has 0% overflow
+on all of them. Full numbers are in
+[bench/designs_innovus.csv](bench/designs_innovus.csv).
+
+- **`systolic_mac`** (28,965 cells): an 8×8 output-stationary systolic array
+  of 8-bit multiply-accumulate units, written for this test
+  ([designs/systolic_mac](designs/systolic_mac)).
+- **`fir_core`** (7,350 cells): a 64-tap FIR filter with a pipelined MAC and a
+  clock-gated ALU, from an earlier course lab. For synthesis its behavioural
+  clock gate is replaced by the ASAP7 clock-gating cell (ICGx1).
+
+| Design, utilization | Innovus wl: wire / WNS | Innovus td: wire / WNS | **Placer wl: wire / WNS** | **Placer td: wire / WNS** |
+|---|---|---|---|---|
+| fir_core, 30% | 117,451 / −309 | 120,658 / −300 | **114,680 (−2.4%)** / −251 | 122,521 / **−125** |
+| fir_core, 60% | 115,776 / −308 | 118,053 / −280 | **111,025 (−4.1%)** / −318 | 119,404 / **−142** |
+| systolic_mac, 30% | 357,046 / −537 | 366,523 / −635 | **329,541 (−7.7%)** / −709 | 384,880 / **−294** |
+| systolic_mac, 60% | 345,009 / −593 | 352,578 / −618 | **315,530 (−8.5%)** / −556 | 379,632 / **−240** |
+
+Wire is early-global-route wirelength in µm; WNS in ps. The percentage is the
+change from Innovus's wirelength mode.
+
+What carries over from AES:
+
+- **Wirelength mode routes with the least wire in every case:** 2–9% less
+  than Innovus's wirelength mode (AES: 17%).
+- **Timing-driven mode has the best WNS in every case:** 138–353 ps better
+  than the better of Innovus's two modes. It pays 3–10% more wire than
+  Innovus's wirelength mode.
+- **TNS is mixed, as on AES.** Timing-driven TNS is 13–19% better than
+  Innovus's best on the FIR, but 14–40% worse on the systolic array (−91.8 vs
+  −65.4 ns at 60%). The timing weights fix the worst paths and leave many
+  near-critical ones.
+- **Run time:** 12–60 s on one laptop thread, vs 50–267 s for Innovus with up
+  to 8 threads. As before, the machines differ.
+
+The Genus SDCs were read with `group_path`, `set_clock_gating_check` and
+`set_wire_load_mode` removed. The placer's SDC reader does not support them;
+they do not change timing after placement. The flops behind the FIR's clock
+gate are timed: the placer's worst FIR path ends at one of them.
+
 ## Method
 
 **Global placement.** This follows ePlace/RePlAce. The cost is the
@@ -443,8 +487,10 @@ and `scripts/sdf_wire_fit.py`.
 
 ## Limits
 
-- **Design tested:** one design at low utilization (30%). No congestion-driven
-  spreading (cell inflation) and no macros.
+- **Designs tested:** three (AES, `systolic_mac`, `fir_core`), 7k–29k cells,
+  at 30% and 60% utilization, all in ASAP7. No congestion-driven spreading
+  (cell inflation) and no macros; none of the designs had routing congestion
+  to test it on.
 - **Pin access:** only the two stripe rules above, fitted to Innovus's
   violations on ASAP7. No routing-track analysis.
 - **Timing:** single corner, ideal clocks, no buffering or sizing. Placement

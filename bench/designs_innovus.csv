@@ -1,0 +1,22 @@
+# Two more designs judged like AES (README "More designs"): course flow (Genus + Innovus 21.16, ASAP7,
+# 1 GHz, slow corner), Innovus place_design -no_pre_place_opt in wl and td modes vs this placer
+# (-density 0.9 -bins 128 -pin_obs M3, one thread). Judge: ref.tcl eval (check_place, early global
+# route, time_design -pre_cts with ideal clocks). Every run: 0 check_place violations, 0 eGR overflow.
+# place_s: Innovus on an 8-core server (up to 8 threads); this placer on a laptop, one thread.
+design,cells,utilization,placement,egr_wire_um,wns_ps,tns_ns,place_s
+fir_core,7350,0.30,innovus_wl,117451,-309,-23.4,50
+fir_core,7350,0.30,innovus_td,120658,-300,-37.9,91
+fir_core,7350,0.30,placer_wl,114680,-251,-53.9,12
+fir_core,7350,0.30,placer_td,122521,-125,-20.4,14
+fir_core,7350,0.60,innovus_wl,115776,-308,-55.0,51
+fir_core,7350,0.60,innovus_td,118053,-280,-56.6,94
+fir_core,7350,0.60,placer_wl,111025,-318,-90.2,13
+fir_core,7350,0.60,placer_td,119404,-142,-44.6,15
+systolic_mac,28965,0.30,innovus_wl,357046,-537,-79.4,141
+systolic_mac,28965,0.30,innovus_td,366523,-635,-80.1,263
+systolic_mac,28965,0.30,placer_wl,329541,-709,-76.9,52
+systolic_mac,28965,0.30,placer_td,384880,-294,-90.7,60
+systolic_mac,28965,0.60,innovus_wl,345009,-593,-77.9,143
+systolic_mac,28965,0.60,innovus_td,352578,-618,-65.4,267
+systolic_mac,28965,0.60,placer_wl,315530,-556,-103.6,48
+systolic_mac,28965,0.60,placer_td,379632,-240,-91.8,56
