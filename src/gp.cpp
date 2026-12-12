@@ -303,8 +303,18 @@ GpResult global_place(Db& db, const GpOptions& opt) {
   }
 
   // ---------------- objects: movable cells + fillers
+  // One density field per fence region (DREAMPlace 3.0 style): field 0 holds
+  // the cells outside fence regions and sees the fences as blocked; field r+1
+  // holds the cells of region r on a grid over the region's bounding box, with
+  // everything outside the region blocked. Without regions there is one field
+  // and this is plain ePlace.
+  const size_t nf = db.regions.size() + 1;
+  if (nf > 1 && opt.gpu) throw std::runtime_error("-gpu does not support fence regions");
+  if (opt.gpu && opt.inflate) throw std::runtime_error("-gpu does not support cell inflation");
   std::vector<Obj> obj;
+  std::vector<int> field_of;
   double mov_area = 0;
+  std::vector<double> fmov(nf, 0.0);
   for (size_t i = 0; i < nm; ++i) {
     const Cell& c = db.cells[size_t(mv[i])];
     Obj o;
@@ -314,8 +324,14 @@ GpResult global_place(Db& db, const GpOptions& opt) {
     o.cell = mv[i];
     o.npins = int(db.cell_pins[size_t(mv[i])].size());
     obj.push_back(o);
+    field_of.push_back(c.region + 1);
     mov_area += o.area;
+    fmov[size_t(c.region + 1)] += o.area;
   }
+  auto clip_area = [](const Rect& a, const Rect& b) {
+    double ox = std::min(a.xh, b.xh) - std::max(a.xl, b.xl), oy = std::min(a.yh, b.yh) - std::max(a.yl, b.yl);
+    return ox > 0 && oy > 0 ? ox * oy : 0.0;
+  };
   double fixed_area = 0;
   for (const Cell& c : db.cells) {
     if (!c.fixed || c.w <= 0 || c.h <= 0) continue;
@@ -324,7 +340,42 @@ GpResult global_place(Db& db, const GpOptions& opt) {
     if (ox > 0 && oy > 0) fixed_area += ox * oy;
   }
   double free_area = db.core.w() * db.core.h() - fixed_area;
-  double fill_area = opt.target_density * free_area - mov_area;
+  struct Field {
+    Rect box;
+    double target = 0, free = 0;
+    size_t nfill = 0;
+    Grid g;
+  };
+  std::vector<Field> fields(nf);
+  // A field fuller than the target density (the contest allows a region its
+  // own utilization) spreads to its utilization plus 0.05: with no slack at
+  // all the overflow stalls well above the stop value.
+  auto field_target = [&](double cell_area, double free) {
+    double util = cell_area / std::max(free, 1.0);
+    return util <= opt.target_density ? opt.target_density : std::min(1.0, util + 0.05);
+  };
+  fields[0].box = db.core;
+  fields[0].free = free_area;
+  fields[0].target = opt.target_density;
+  for (size_t r = 0; r < db.regions.size(); ++r) {
+    Field& f = fields[r + 1];
+    bool first = true;
+    for (const Rect& q : db.regions[r].rects) {
+      Rect c{std::max(q.xl, db.core.xl), std::max(q.yl, db.core.yl), std::min(q.xh, db.core.xh),
+             std::min(q.yh, db.core.yh)};
+      if (c.w() <= 0 || c.h() <= 0) continue;
+      f.free += c.w() * c.h();
+      f.box = first ? c : Rect{std::min(f.box.xl, c.xl), std::min(f.box.yl, c.yl), std::max(f.box.xh, c.xh),
+                               std::max(f.box.yh, c.yh)};
+      first = false;
+      for (const Cell& fc : db.cells)
+        if (fc.fixed && fc.w > 0 && fc.h > 0) f.free -= clip_area(c, {fc.x, fc.y, fc.x + fc.w, fc.y + fc.h});
+    }
+    if (first) throw std::runtime_error("fence region " + db.regions[r].name + " is outside the core");
+    fields[0].free -= f.free;
+    f.target = field_target(fmov[r + 1], f.free);
+  }
+  if (nf > 1) fields[0].target = field_target(fmov[0], fields[0].free);
   std::vector<double> widths;
   double hsum = 0;
   for (const Obj& o : obj) {
@@ -337,46 +388,87 @@ GpResult global_place(Db& db, const GpOptions& opt) {
   for (size_t k = a10; k < b90; ++k) fw += widths[k];
   fw /= double(std::max<size_t>(1, b90 - a10));
   double fh = hsum / double(obj.size());
-  size_t nfill = fill_area > 0 ? size_t(fill_area / (fw * fh)) : 0;
+  size_t nfill = 0;
+  for (size_t f = 0; f < nf; ++f) {
+    double fill_area = fields[f].target * fields[f].free - fmov[f];
+    fields[f].nfill = fill_area > 0 ? size_t(fill_area / (fw * fh)) : 0;
+    nfill += fields[f].nfill;
+  }
   // std::mt19937 output is fixed by the standard; the distributions are not,
   // so map it to [lo, hi) by hand to get the same fillers on every platform.
   std::mt19937 rng(opt.seed);
   auto uniform = [&rng](double lo, double hi) { return lo + (hi - lo) * (double(rng()) / 4294967296.0); };
-  const double fxl = db.core.xl + fw / 2, fxh = db.core.xh - fw / 2;
-  const double fyl = db.core.yl + fh / 2, fyh = db.core.yh - fh / 2;
-  for (size_t k = 0; k < nfill; ++k) {
-    Obj o;
-    o.w = fw;
-    o.h = fh;
-    o.area = fw * fh;
-    obj.push_back(o);
-  }
+  for (size_t f = 0; f < nf; ++f)
+    for (size_t k = 0; k < fields[f].nfill; ++k) {
+      Obj o;
+      o.w = fw;
+      o.h = fh;
+      o.area = fw * fh;
+      obj.push_back(o);
+      field_of.push_back(int(f));
+    }
   size_t N = obj.size();
+  std::vector<size_t> fcount(nf, 0);
+  for (int f : field_of) ++fcount[size_t(f)];
 
   int M = opt.bins;
   if (M <= 0) {
     double s = std::sqrt(double(N));
     M = 1 << int(std::lround(std::log2(std::max(16.0, s))));
     M = std::max(16, std::min(512, M));
+    // bins no shorter than a row: finer bins leave a floor of small overlaps
+    // the density force cannot resolve (overflow stalls above the target)
+    while (M > 16 && db.core.h() / M < db.row_h) M /= 2;
   }
-  Grid g;
-  g.init(db.core, M);
+  for (size_t f = 0; f < nf; ++f) {
+    Field& fd = fields[f];
+    int Mf = M;
+    if (f > 0) {
+      Mf = 1 << int(std::lround(std::log2(std::max(16.0, std::sqrt(double(fcount[f]))))));
+      Mf = std::max(16, std::min(512, Mf));
+    }
+    Grid& gf = fd.g;
+    gf.init(fd.box, Mf);
+    const double baf = gf.bw * gf.bh, t = fd.target;
+    if (f == 0) {  // fixed cells and the fences
+      for (const Cell& c : db.cells) {
+        if (!c.fixed || c.w <= 0 || c.h <= 0) continue;
+        gf.for_overlap(c.x, c.y, c.x + c.w, c.y + c.h, [&](size_t k, double ov) { gf.fixed[k] += ov * t; });
+      }
+      for (const Region& r : db.regions)
+        for (const Rect& q : r.rects)
+          gf.for_overlap(q.xl, q.yl, q.xh, q.yh, [&](size_t k, double ov) { gf.fixed[k] += ov * t; });
+      for (double& v : gf.fixed) v = std::min(v, baf * t);
+      continue;
+    }
+    std::vector<double> blocked(gf.fixed.size(), baf);  // outside the region, and fixed cells
+    for (const Rect& q : db.regions[f - 1].rects)
+      gf.for_overlap(q.xl, q.yl, q.xh, q.yh, [&](size_t k, double ov) { blocked[k] -= ov; });
+    for (double& v : blocked) v = std::max(0.0, v);
+    for (const Cell& c : db.cells) {
+      if (!c.fixed || c.w <= 0 || c.h <= 0) continue;
+      gf.for_overlap(c.x, c.y, c.x + c.w, c.y + c.h, [&](size_t k, double ov) { blocked[k] += ov; });
+    }
+    for (size_t k = 0; k < blocked.size(); ++k) gf.fixed[k] = std::min(blocked[k] * t, baf * t);
+  }
+  Grid& g = fields[0].g;
   double ba = g.bw * g.bh;
-  for (const Cell& c : db.cells) {
-    if (!c.fixed || c.w <= 0 || c.h <= 0) continue;
-    g.for_overlap(c.x, c.y, c.x + c.w, c.y + c.h,
-                  [&](size_t k, double ov) { g.fixed[k] += ov * opt.target_density; });
-  }
-  for (double& f : g.fixed) f = std::min(f, ba * opt.target_density);
   const double sq2 = std::sqrt(2.0);
-  for (Obj& o : obj) {
-    o.sw = std::max(o.w, sq2 * g.bw);
-    o.sh = std::max(o.h, sq2 * g.bh);
+  for (size_t i = 0; i < N; ++i) {
+    Obj& o = obj[i];
+    const Grid& gf = fields[size_t(field_of[i])].g;
+    o.sw = std::max(o.w, sq2 * gf.bw);
+    o.sh = std::max(o.h, sq2 * gf.bh);
     o.scale = (o.w * o.h) / (o.sw * o.sh);
   }
-  if (opt.verbose)
+  if (opt.verbose) {
     std::printf("  global: %zu cells, %zu fillers, %dx%d bins, target density %.2f, utilization %.3f\n", nm, nfill,
-                M, M, opt.target_density, mov_area / free_area);
+                M, M, opt.target_density, fmov[0] / fields[0].free);
+    for (size_t f = 1; f < nf; ++f)
+      std::printf("  fence %s: %zu objects, %dx%d bins, utilization %.3f, target density %.3f\n",
+                  db.regions[f - 1].name.c_str(), fcount[f], fields[f].g.M, fields[f].g.M,
+                  fmov[f] / std::max(fields[f].free, 1.0), fields[f].target);
+  }
 
   // positions (centers): u = current solution, v = reference (lookahead)
   std::vector<double> ux_(N), uy_(N);
@@ -385,8 +477,9 @@ GpResult global_place(Db& db, const GpOptions& opt) {
     uy_[i] = py[i];
   }
   for (size_t i = nm; i < N; ++i) {
-    ux_[i] = uniform(fxl, fxh);
-    uy_[i] = uniform(fyl, fyh);
+    const Rect& bx = fields[size_t(field_of[i])].box;
+    ux_[i] = uniform(bx.xl + fw / 2, bx.xh - fw / 2);
+    uy_[i] = uniform(bx.yl + fh / 2, bx.yh - fh / 2);
   }
 
   // pin offsets from the cell center (orientation N)
@@ -548,23 +641,26 @@ GpResult global_place(Db& db, const GpOptions& opt) {
   auto density_grad = [&](const std::vector<double>& X, const std::vector<double>& Y, std::vector<double>& gx,
                           std::vector<double>& gy) {
     auto td = sclk::now();
-    std::fill(g.mov.begin(), g.mov.end(), 0.0);
+    for (Field& f : fields) std::fill(f.g.mov.begin(), f.g.mov.end(), 0.0);
     for (size_t i = 0; i < N; ++i) {
       const Obj& o = obj[i];
-      g.for_overlap(X[i] - o.sw / 2, Y[i] - o.sh / 2, X[i] + o.sw / 2, Y[i] + o.sh / 2,
-                    [&](size_t k, double ov) { g.mov[k] += ov * o.scale; });
+      Grid& gf = fields[size_t(field_of[i])].g;
+      gf.for_overlap(X[i] - o.sw / 2, Y[i] - o.sh / 2, X[i] + o.sw / 2, Y[i] + o.sh / 2,
+                     [&](size_t k, double ov) { gf.mov[k] += ov * o.scale; });
     }
     if (opt.profile) t_den += lap(td);
     td = sclk::now();
-    g.solve();
+    for (size_t f = 0; f < nf; ++f)
+      if (fcount[f] > 0) fields[f].g.solve();
     if (opt.profile) t_dct += lap(td);
     td = sclk::now();
     for (size_t i = 0; i < N; ++i) {
       const Obj& o = obj[i];
+      const Grid& gf = fields[size_t(field_of[i])].g;
       double fx = 0, fy = 0;
-      g.for_overlap(X[i] - o.sw / 2, Y[i] - o.sh / 2, X[i] + o.sw / 2, Y[i] + o.sh / 2, [&](size_t k, double ov) {
-        fx += ov * o.scale * g.ex[k];
-        fy += ov * o.scale * g.ey[k];
+      gf.for_overlap(X[i] - o.sw / 2, Y[i] - o.sh / 2, X[i] + o.sw / 2, Y[i] + o.sh / 2, [&](size_t k, double ov) {
+        fx += ov * o.scale * gf.ex[k];
+        fy += ov * o.scale * gf.ey[k];
       });
       gx[i] = -fx;  // the field pushes cells apart: gradient of the energy is -q * E
       gy[i] = -fy;
@@ -574,15 +670,18 @@ GpResult global_place(Db& db, const GpOptions& opt) {
 
   // overflow from real cells only (fillers excluded)
   auto overflow_of = [&](const std::vector<double>& X, const std::vector<double>& Y) {
-    std::vector<double>& m = g.t1;
-    std::fill(m.begin(), m.end(), 0.0);
+    for (Field& f : fields) std::fill(f.g.t1.begin(), f.g.t1.end(), 0.0);
     for (size_t i = 0; i < nm; ++i) {
       const Obj& o = obj[i];
-      g.for_overlap(X[i] - o.w / 2, Y[i] - o.h / 2, X[i] + o.w / 2, Y[i] + o.h / 2,
-                    [&](size_t k, double ov) { m[k] += ov; });
+      Grid& gf = fields[size_t(field_of[i])].g;
+      gf.for_overlap(X[i] - o.w / 2, Y[i] - o.h / 2, X[i] + o.w / 2, Y[i] + o.h / 2,
+                     [&](size_t k, double ov) { gf.t1[k] += ov; });
     }
     double over = 0;
-    for (size_t k = 0; k < m.size(); ++k) over += std::max(0.0, m[k] + g.fixed[k] - ba * opt.target_density);
+    for (const Field& f : fields) {
+      const double cap = f.g.bw * f.g.bh * f.target;
+      for (size_t k = 0; k < f.g.t1.size(); ++k) over += std::max(0.0, f.g.t1[k] + f.g.fixed[k] - cap);
+    }
     return over / mov_area;
   };
 
@@ -627,10 +726,31 @@ GpResult global_place(Db& db, const GpOptions& opt) {
 
   auto clamp_all = [&](std::vector<double>& X, std::vector<double>& Y) {
     for (size_t i = 0; i < N; ++i) {
-      X[i] = clampd(X[i], db.core.xl + obj[i].w / 2, db.core.xh - obj[i].w / 2);
-      Y[i] = clampd(Y[i], db.core.yl + obj[i].h / 2, db.core.yh - obj[i].h / 2);
+      const Rect& bx = fields[size_t(field_of[i])].box;
+      X[i] = clampd(X[i], bx.xl + obj[i].w / 2, bx.xh - obj[i].w / 2);
+      Y[i] = clampd(Y[i], bx.yl + obj[i].h / 2, bx.yh - obj[i].h / 2);
     }
   };
+  if (nf > 1) {
+    // Fence cells start at the nearest point of their region. (Moving the
+    // other cells out of the regions' bounding boxes as well was tried: it
+    // made the wirelength worse, by up to 20%.)
+    for (size_t i = 0; i < nm; ++i) {
+      if (field_of[i] <= 0) continue;
+      const double hw = obj[i].w / 2, hh = obj[i].h / 2;
+      double& x = ux_[i];
+      double& y = uy_[i];
+      double best = 1e300, bx = x, by = y;
+      for (const Rect& q : db.regions[size_t(field_of[i] - 1)].rects) {
+        double cx = clampd(x, q.xl + hw, std::max(q.xl + hw, q.xh - hw));
+        double cy = clampd(y, q.yl + hh, std::max(q.yl + hh, q.yh - hh));
+        double d = std::abs(cx - x) + std::abs(cy - y);
+        if (d < best) best = d, bx = cx, by = cy;
+      }
+      x = bx, y = by;
+    }
+    clamp_all(ux_, uy_);
+  }
 
   auto write_back = [&](const std::vector<double>& X, const std::vector<double>& Y) {
     for (size_t i = 0; i < nm; ++i) {
@@ -682,7 +802,70 @@ GpResult global_place(Db& db, const GpOptions& opt) {
   size_t next_cp = 0;
   std::vector<double> cps = opt.checkpoints;
   std::sort(cps.rbegin(), cps.rend());
+  size_t next_inf = 0;
+  std::vector<double> infl = opt.inflate ? opt.inflate_at : std::vector<double>{};
+  std::sort(infl.rbegin(), infl.rend());
+  std::vector<double> orig_w(N), orig_h(N), cum(nm, 1.0);
+  for (size_t i = 0; i < N; ++i) orig_w[i] = obj[i].w, orig_h[i] = obj[i].h;
+  auto inflate_round = [&](double at) {
+    write_back(ux_, uy_);
+    std::vector<double> fac(db.cells.size(), 1.0);
+    opt.inflate(db, fac);
+    std::vector<double> want(nm);
+    std::vector<double> extra(nf, 0.0);
+    for (size_t i = 0; i < nm; ++i) {
+      want[i] = clampd(cum[i] * std::max(1.0, fac[size_t(obj[i].cell)]), 1.0, opt.inflate_max);
+      extra[size_t(field_of[i])] += (want[i] - 1) * orig_w[i] * orig_h[i];
+    }
+    std::vector<double> sc(nf, 1.0);
+    for (size_t f = 0; f < nf; ++f) {
+      double budget = opt.inflate_budget * std::max(0.0, fields[f].target * fields[f].free - fmov[f]);
+      if (extra[f] > budget) sc[f] = extra[f] > 0 ? budget / extra[f] : 0;
+    }
+    std::vector<double> area(nf, 0.0);
+    size_t grown = 0;
+    for (size_t i = 0; i < nm; ++i) {
+      cum[i] = 1 + (want[i] - 1) * sc[size_t(field_of[i])];
+      double r = std::sqrt(cum[i]);
+      obj[i].w = orig_w[i] * r;
+      obj[i].h = orig_h[i] * r;
+      obj[i].area = obj[i].w * obj[i].h;
+      area[size_t(field_of[i])] += obj[i].area;
+      grown += cum[i] > 1.0001;
+    }
+    std::vector<double> fill_old(nf, 0.0);
+    for (size_t i = nm; i < N; ++i) fill_old[size_t(field_of[i])] += orig_w[i] * orig_h[i];
+    for (size_t i = nm; i < N; ++i) {
+      size_t f = size_t(field_of[i]);
+      double want_fill = std::max(0.0, fields[f].target * fields[f].free - area[f]);
+      double r = fill_old[f] > 0 ? std::sqrt(std::max(1e-6, want_fill / fill_old[f])) : 1.0;
+      obj[i].w = orig_w[i] * r;
+      obj[i].h = orig_h[i] * r;
+      obj[i].area = obj[i].w * obj[i].h;
+    }
+    mov_area = 0;
+    for (size_t i = 0; i < nm; ++i) mov_area += obj[i].area;
+    for (size_t i = 0; i < N; ++i) {
+      Obj& o = obj[i];
+      const Grid& gf = fields[size_t(field_of[i])].g;
+      o.sw = std::max(o.w, sq2 * gf.bw);
+      o.sh = std::max(o.h, sq2 * gf.bh);
+      o.scale = (o.w * o.h) / (o.sw * o.sh);
+    }
+    double tot = 0;
+    for (size_t f = 0; f < nf; ++f) tot += area[f] - fmov[f];
+    if (opt.verbose)
+      std::printf("  inflate at overflow %.2f: %zu cells grown, +%.1f%% cell area\n", at, grown, 100 * tot / std::max(1.0, [&] {
+                    double a = 0;
+                    for (double v : fmov) a += v;
+                    return a;
+                  }()));
+  };
   int it = 0;
+  double stall_best = 1e300;
+  int stall_it = 0;
+  double snap_tau = 1e300, snap_hp = 0;
+  std::vector<double> snap_x, snap_y;
   for (; it < opt.max_iters; ++it) {
     double ak1 = (1 + std::sqrt(4 * ak * ak + 1)) / 2;
     double coef = (ak - 1) / ak1;
@@ -729,8 +912,41 @@ GpResult global_place(Db& db, const GpOptions& opt) {
       }
       ++next_cp;
     }
+    while (next_inf < infl.size() && tau < infl[next_inf]) {
+      inflate_round(tau);
+      ++next_inf;
+      tau = overflow_of(ux_, uy_);
+    }
     if (tau < opt.stop_overflow) break;
+    // divergence (seen on superblue16_a: the step blows up after the
+    // overflow reaches 0.13): roll back to the best late snapshot and stop
+    if (tau < 0.3 && next_inf >= infl.size()) {
+      if (tau < snap_tau) {
+        snap_tau = tau;
+        snap_hp = hp;
+        snap_x = ux_;
+        snap_y = uy_;
+      } else if (!std::isfinite(hp) || (hp > 1.5 * snap_hp && tau > snap_tau + 0.03)) {
+        if (opt.verbose)
+          std::printf("  diverged (overflow %.3f, hpwl %.4g um); back to overflow %.3f, hpwl %.4g um\n", tau,
+                      hp / double(db.dbu), snap_tau, snap_hp / double(db.dbu));
+        ux_ = snap_x;
+        uy_ = snap_y;
+        tau = snap_tau;
+        break;
+      }
+    }
     if (!std::isfinite(hp)) break;
+    // stall: late in the run (overflow below 0.2), no 1% gain in 200
+    // iterations; going on only stretches the wires (e.g. cells trapped
+    // inside ring-shaped fence regions)
+    if (tau < 0.2 && next_inf >= infl.size()) {
+      if (tau < 0.99 * stall_best) stall_best = tau, stall_it = it;
+      if (it - stall_it >= 200) {
+        if (opt.verbose) std::printf("  overflow stalled at %.3f, stopping\n", tau);
+        break;
+      }
+    }
   }
   res.nesterov_seconds = lap(t_nesterov);
   res.t_wl = t_wl;
@@ -738,6 +954,30 @@ GpResult global_place(Db& db, const GpOptions& opt) {
   res.t_dct = t_dct;
   res.device = "cpu";
   write_back(ux_, uy_);
+  if (std::getenv("PL_DEBUG") && nf > 1) {  // overflow per field
+    overflow_of(ux_, uy_);
+    for (size_t f = 0; f < nf; ++f) {
+      const double cap = fields[f].g.bw * fields[f].g.bh * fields[f].target;
+      double o = 0, mx = 0;
+      for (size_t k = 0; k < fields[f].g.t1.size(); ++k) {
+        double v = fields[f].g.t1[k] + fields[f].g.fixed[k] - cap;
+        if (v > 0) o += v, mx = std::max(mx, v / (fields[f].g.bw * fields[f].g.bh));
+      }
+      std::printf("  debug: field %zu overflow %.4f of all cell area, worst bin over by %.2f of a bin\n", f,
+                  o / mov_area, mx);
+      // where: histogram of overflow by the bin's blocked share
+      double hb[5] = {0, 0, 0, 0, 0};
+      const double ba_f = fields[f].g.bw * fields[f].g.bh;
+      for (size_t k = 0; k < fields[f].g.t1.size(); ++k) {
+        double v = fields[f].g.t1[k] + fields[f].g.fixed[k] - cap;
+        if (v <= 0) continue;
+        double bl = fields[f].g.fixed[k] / (ba_f * fields[f].target);
+        hb[std::min(4, int(bl * 5))] += v;
+      }
+      std::printf("         by blocked share 0-20-40-60-80-100%%: %.4f %.4f %.4f %.4f %.4f\n", hb[0] / mov_area,
+                  hb[1] / mov_area, hb[2] / mov_area, hb[3] / mov_area, hb[4] / mov_area);
+    }
+  }
   if (std::getenv("PL_DEBUG")) {  // where is the remaining overflow?
     std::vector<double>& m = g.t1;
     std::fill(m.begin(), m.end(), 0.0);

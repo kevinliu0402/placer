@@ -90,15 +90,99 @@ int Macro::pin_index(const std::string& n) const {
 
 // ------------------------------------------------------------------ LEF
 
+namespace {
+
+// Words of a quoted LEF property string, with ';' as its own word.
+std::vector<std::string> property_words(const std::string& quoted) {
+  std::string body = quoted;
+  if (!body.empty() && body.front() == '"') body.erase(0, 1);
+  if (!body.empty() && body.back() == '"') body.pop_back();
+  std::vector<std::string> out;
+  for (const Tok& t : tokenize(body)) out.push_back(t.s);
+  return out;
+}
+
+}  // namespace
+
+const LefLayer* Lef::layer(const std::string& n) const {
+  for (const LefLayer& l : layers)
+    if (l.name == n) return &l;
+  return nullptr;
+}
+
+double Lef::edge_space(int a, int b) const {
+  for (const EdgeSpacing& e : edge_spacing)
+    if ((e.a == a && e.b == b) || (e.a == b && e.b == a)) return e.spacing;
+  return 0;
+}
+
 void Lef::read_text(const std::string& text, const std::string& file) {
   std::vector<Tok> toks = tokenize(text);
   Cursor c{toks, file};
+  auto skip_block = [&](const std::string& name) {  // up to and including "END name"
+    while (!(c.peek() == "END" && c.peek(1) == name)) {
+      if (c.done()) throw std::runtime_error(file + ": block " + name + " is not closed");
+      c.next();
+    }
+    c.next();
+    c.next();
+  };
   while (!c.done()) {
-    if (c.peek() != "MACRO") {
+    const std::string w = c.next();
+    if (w == "PROPERTYDEFINITIONS") {
+      while (!(c.peek() == "END" && c.peek(1) == "PROPERTYDEFINITIONS")) {
+        if (c.done()) throw std::runtime_error(file + ": PROPERTYDEFINITIONS is not closed");
+        const std::string x = c.next();
+        if (x == "LEF58_CELLEDGESPACINGTABLE" && c.peek() == "STRING" && c.peek(1).size() > 1 &&
+            c.peek(1)[0] == '"') {
+          c.next();
+          std::vector<std::string> v = property_words(c.next());
+          for (size_t k = 0; k + 3 < v.size(); ++k)
+            if (v[k] == "EDGETYPE") {
+              EdgeSpacing e;
+              e.a = int(num(v[k + 1], file));
+              e.b = int(num(v[k + 2], file));
+              e.spacing = num(v[k + 3], file);
+              edge_spacing.push_back(e);
+              k += 3;
+            }
+        }
+      }
+      c.next();
       c.next();
       continue;
     }
-    c.next();
+    if (w == "UNITS" || w == "SPACING") {
+      skip_block(w);
+      continue;
+    }
+    if (w == "VIA" || w == "VIARULE" || w == "SITE" || w == "NONDEFAULTRULE") {
+      std::string name = c.next();
+      skip_block(name);
+      continue;
+    }
+    if (w == "LAYER") {
+      LefLayer l;
+      l.name = c.next();
+      while (!(c.peek() == "END" && c.peek(1) == l.name)) {
+        if (c.done()) throw std::runtime_error(file + ": LAYER " + l.name + " is not closed");
+        const std::string x = c.next();
+        if (x == "TYPE") {
+          l.routing = c.next() == "ROUTING";
+        } else if (x == "DIRECTION") {
+          l.horizontal = c.next() == "HORIZONTAL";
+        } else if (x == "PITCH" && l.pitch == 0) {
+          l.pitch = c.number();
+        } else if (x == "WIDTH" && l.width == 0 && c.peek(1) == ";") {
+          l.width = c.number();
+        }
+      }
+      c.next();
+      c.next();
+      layers.push_back(l);
+      continue;
+    }
+    if (w != "MACRO") continue;
     Macro m;
     m.name = c.next();
     while (!(c.peek() == "END" && c.peek(1) == m.name)) {
@@ -113,6 +197,18 @@ void Lef::read_text(const std::string& text, const std::string& file) {
         c.expect("BY");
         m.h = c.number();
         c.expect(";");
+      } else if (w == "PROPERTY") {
+        const std::string name = c.next();
+        if ((name == "LEF58_EDGETYPE" || name == "LEF57_EDGETYPE") && c.peek().size() > 1 && c.peek()[0] == '"') {
+          std::vector<std::string> v = property_words(c.next());
+          for (size_t k = 0; k + 2 < v.size(); ++k)
+            if (v[k] == "EDGETYPE") {
+              int t = int(num(v[k + 2], file));
+              if (v[k + 1] == "LEFT" || v[k + 1] == "BOTH") m.edge_left = t;
+              if (v[k + 1] == "RIGHT" || v[k + 1] == "BOTH") m.edge_right = t;
+            }
+        }
+        c.skip_statement();
       } else if (w == "PIN") {
         MacroPin p;
         p.name = c.next();
@@ -156,8 +252,21 @@ void Lef::read_text(const std::string& text, const std::string& file) {
           m.pins.push_back(p);
         }
       } else if (w == "OBS") {
-        while (c.next() != "END") {
+        std::string layer;
+        while (c.peek() != "END") {
+          const std::string x = c.next();
+          if (x == "LAYER") {
+            layer = c.next();
+          } else if (x == "RECT") {
+            if (c.peek() == "MASK") {
+              c.next();
+              c.next();
+            }
+            double a = c.number(), b = c.number(), d = c.number(), e = c.number();
+            m.obs.push_back({layer, {std::min(a, d), std::min(b, e), std::max(a, d), std::max(b, e)}});
+          }
         }
+        c.next();
       }
     }
     c.next();
@@ -179,6 +288,26 @@ std::string def_unescape(const std::string& s) {
     }
   }
   return r;
+}
+
+bool glob_match(const std::string& pat, const std::string& s) {
+  size_t p = 0, i = 0, star = std::string::npos, mark = 0;
+  while (i < s.size()) {
+    if (p < pat.size() && (pat[p] == '?' || pat[p] == s[i])) {
+      ++p;
+      ++i;
+    } else if (p < pat.size() && pat[p] == '*') {
+      star = p++;
+      mark = i;
+    } else if (star != std::string::npos) {
+      p = star + 1;
+      i = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (p < pat.size() && pat[p] == '*') ++p;
+  return p == pat.size();
 }
 
 namespace {
@@ -289,6 +418,8 @@ Def read_def(const std::string& text, const std::string& file) {
             m.status = x;
             read_point(c, m.x, m.y);
             m.orient = c.next();
+          } else if (x == "REGION" && c.peek() != "(") {
+            m.region = c.next();
           }
         }
         c.next();
@@ -303,15 +434,23 @@ Def read_def(const std::string& text, const std::string& file) {
       while (c.peek() == "-") {
         c.next();
         bool placement = c.peek() == "PLACEMENT", hard = true;
+        std::string layer;
+        if (c.peek() == "LAYER") {
+          c.next();
+          layer = c.next();
+        }
         while (c.peek() != ";") {
           const std::string& x = c.next();
           if (x == "SOFT" || x == "PARTIAL") hard = false;
-          if (x == "RECT" && placement && hard) {
+          if (x == "RECT" && ((placement && hard) || !layer.empty())) {
             long a, b, e, f;
             read_point(c, a, b);
             read_point(c, e, f);
-            d.place_blockages.push_back({double(std::min(a, e)), double(std::min(b, f)), double(std::max(a, e)),
-                                         double(std::max(b, f))});
+            Rect r{double(std::min(a, e)), double(std::min(b, f)), double(std::max(a, e)), double(std::max(b, f))};
+            if (placement)
+              d.place_blockages.push_back(r);
+            else
+              d.route_blockages.push_back({layer, r});
           }
         }
         c.next();
@@ -390,7 +529,45 @@ Def read_def(const std::string& text, const std::string& file) {
       }
       c.expect("END");
       c.expect("SPECIALNETS");
-    } else if (w == "VIAS" || w == "REGIONS" || w == "GROUPS" || w == "FILLS" ||
+    } else if (w == "REGIONS") {
+      c.skip_statement();
+      while (c.peek() == "-") {
+        c.next();
+        DefRegion r;
+        r.name = c.next();
+        while (c.peek() == "(") {
+          long a, b, e, f;
+          read_point(c, a, b);
+          read_point(c, e, f);
+          r.rects.push_back(
+              {double(std::min(a, e)), double(std::min(b, f)), double(std::max(a, e)), double(std::max(b, f))});
+        }
+        while (c.peek() != ";") {
+          const std::string& x = c.next();
+          if (x == "TYPE") r.type = c.next();
+        }
+        c.next();
+        d.regions.push_back(std::move(r));
+      }
+      c.expect("END");
+      c.expect("REGIONS");
+    } else if (w == "GROUPS") {
+      c.skip_statement();
+      while (c.peek() == "-") {
+        c.next();
+        DefGroup g;
+        g.name = c.next();
+        while (c.peek() != ";" && c.peek() != "+") g.patterns.push_back(c.next());
+        while (c.peek() != ";") {
+          const std::string& x = c.next();
+          if (x == "REGION") g.region = c.next();
+        }
+        c.next();
+        d.groups.push_back(std::move(g));
+      }
+      c.expect("END");
+      c.expect("GROUPS");
+    } else if (w == "VIAS" || w == "FILLS" ||
                w == "NONDEFAULTRULES" || w == "STYLES" || w == "SCANCHAINS" || w == "PROPERTYDEFINITIONS") {
       skip_section(c, w);
     }

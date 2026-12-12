@@ -27,8 +27,12 @@ LegalResult legalize(Db& db);
 
 // After legalize(): moves each cell with a signal pin under a pin obstruction
 // to the nearest free position where its pins are clear. Returns the number of
-// cells moved; *failed gets the number that found no position.
-int repair_pin_access(Db& db, int* failed = nullptr);
+// cells moved; *failed gets the number that found no position. With
+// local_first, each such cell is first fixed by re-placing it and its row
+// neighbors in their order (minimum displacement, dynamic programming over
+// sites), and moved to a gap elsewhere only if its row has no solution; this
+// keeps cells near their legalized positions in dense designs.
+int repair_pin_access(Db& db, int* failed = nullptr, bool local_first = false);
 
 struct DpOptions {
   int passes = 8;

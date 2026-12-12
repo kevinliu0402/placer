@@ -1,0 +1,21 @@
+# ISPD 2015 Suite A (README "ISPD 2015 benchmarks"). Innovus 21.16 place_design (place_global_max_density =
+# the contest limit, congestion effort high, fence groups filled from the DEF GROUPS) vs this placer
+# (scripts/ispd_place.sh: -density = limit, -pin_obs metal2 -pin_obs_margin 0.2 -pin_repair_local, one thread).
+# Judge: scripts/ispd_judge.tcl (check_place, early global route on metal2-5). viol = instances check_place
+# flags; ovf = eGR overflow (% of gcells, H / V); egr_wl = eGR wirelength; hotspot = normalized total hotspot
+# area; hpwl and fof (the contest density penalty, bins of 8x8 rows) from placer -eval on both placements;
+# place_s = Innovus placement (up to 8 threads) and the whole placer run (one laptop thread).
+design,cells,limit,fences,macros,inv_viol,inv_ovf_H%,inv_ovf_V%,inv_egr_wl_um,inv_hotspot_total,inv_hpwl_um,inv_fof,inv_place_s,pl_viol,pl_ovf_H%,pl_ovf_V%,pl_egr_wl_um,pl_hotspot_total,pl_hpwl_um,pl_fof,pl_place_s
+des_perf_1,112644,0.906,0,0,0,28.89,28.05,2323188,1994.89,2137400,0.0376,478,0,7.41,3.71,1361999,460.22,1160880,0.0128,297
+des_perf_a,108288,0.429,4,4,10,3.08,3.52,2605104,620.00,2401590,0.2265,717,0,5.32,6.91,2630655,1189.38,2351610,0.2427,333
+des_perf_b,112644,0.497,12,0,0,0.29,0.69,1814128,26.23,1663970,0.1511,288,0,0.31,0.66,1875095,6.10,1651930,0.1702,311
+edit_dist_a,127413,0.455,1,6,6,18.44,23.76,4853754,4409.44,4397370,0.1996,820,6,17.38,19.55,4623370,4017.57,4203690,0.1848,204
+fft_1,32281,0.835,0,0,35,19.79,10.09,662384,446.11,574763,0.0466,71,0,5.88,2.01,523557,60.67,432906,0.0132,20
+fft_2,32281,0.650,0,0,20,26.27,0.17,524104,1002.78,452465,0.0728,298,0,26.02,0.25,474261,824.56,378923,0.0179,22
+fft_a,30625,0.500,0,6,9,10.91,0.88,1106524,311.80,917131,0.0076,110,0,6.43,1.23,857878,410.69,680319,0.0500,50
+fft_b,30625,0.600,0,6,18,27.72,3.37,1407165,1248.20,1272190,0.0099,454,6,15.55,5.52,1135204,798.69,926479,0.0206,64
+matrix_mult_1,155325,0.802,0,0,0,9.68,3.74,2599401,889.11,2376150,0.0950,637,0,8.72,8.54,2545639,817.31,2242450,0.0161,178
+matrix_mult_a,149650,0.600,0,5,0,4.51,2.77,4108286,1110.37,3653100,0.1340,1015,0,3.39,5.79,3926752,2063.18,3482770,0.0217,246
+matrix_mult_b,146435,0.600,3,7,2,6.97,2.60,4921917,1319.11,4240690,0.0385,779,2,5.58,2.80,3959245,1989.85,3361150,0.0252,264
+pci_bridge32_a,29517,0.384,4,4,0,1.54,2.41,542219,173.89,391097,0.2286,176,0,10.56,13.38,976752,692.67,740894,0.2059,48
+pci_bridge32_b,28914,0.143,3,6,0,0.22,0.96,911436,62.23,732021,0.3288,266,0,0.77,1.72,968905,277.70,768489,0.3697,73

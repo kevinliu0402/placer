@@ -3,8 +3,10 @@
 An analytical standard-cell placer in C++17: global placement, legalization
 and detailed placement. It reads LEF/DEF and writes the placed DEF.
 It was tested on an AES core in 4x-scaled ASAP7 (15,468 movable cells, 15,512
-nets). Cadence Innovus judged its output against Innovus's own `place_design`
-on the same floorplan.
+nets), two more course designs, the 13 Suite A designs of the ISPD 2015
+placement contest (fixed macros, fence regions, density limits, a dense power
+mesh) and two of its superblue designs (0.7M–0.9M cells). Cadence Innovus judged its output against Innovus's own `place_design`
+on the same floorplans.
 
 ```
 LEF + floorplan DEF
@@ -115,6 +117,139 @@ The Genus SDCs were read with `group_path`, `set_clock_gating_check` and
 `set_wire_load_mode` removed. The placer's SDC reader does not support them;
 they do not change timing after placement. The flops behind the FIR's clock
 gate are timed: the placer's worst FIR path ends at one of them.
+
+## ISPD 2015 benchmarks
+
+The [ISPD 2015 detailed-routing-driven placement contest](http://www.ispd.cc/contests/15/web/benchmarks/ispd_2015_contest_benchmark.tgz)
+designs (Mentor Graphics, 65 nm and 28 nm) are not in this repository. They add
+what the course designs lack:
+
+- fixed macros with routing obstructions;
+- fence regions;
+- placement and routing blockages;
+- a density limit per design;
+- an edge-spacing rule between cell types;
+- a dense power mesh: M1 pins must stay clear of the metal2 stripes.
+
+The placer reads all of these. Each of the 13 Suite A designs (29k–155k cells)
+was placed with `scripts/ispd_place.sh`, at the contest limit as the target
+density. Innovus 21.1 then judged it against its own `place_design` (same limit
+as its maximum density, congestion effort high) with `scripts/ispd_judge.tcl`:
+
+- `check_place`;
+- early global routing on metal2–5.
+
+Full numbers are in [bench/ispd2015_innovus.csv](bench/ispd2015_innovus.csv).
+
+| Design | Cells | Limit | Fences | Innovus: wire / overflow H, V / viol | **Placer: wire / overflow H, V / viol** | Wire |
+|---|---|---|---|---|---|---|
+| des_perf_1 | 112,644 | 0.91 | – | 2,323,188 / 28.9, 28.1 / 0 | 1,361,999 / 7.4, 3.7 / 0 | **−41.4%** |
+| fft_1 | 32,281 | 0.84 | – | 662,384 / 19.8, 10.1 / 35 | 523,557 / 5.9, 2.0 / 0 | **−21.0%** |
+| fft_2 | 32,281 | 0.65 | – | 524,104 / 26.3, 0.2 / 20 | 474,261 / 26.0, 0.3 / 0 | **−9.5%** |
+| fft_a | 30,625 | 0.50 | – | 1,106,524 / 10.9, 0.9 / 9 | 857,878 / 6.4, 1.2 / 0 | **−22.5%** |
+| fft_b | 30,625 | 0.60 | – | 1,407,165 / 27.7, 3.4 / 18 | 1,135,204 / 15.6, 5.5 / 6 | **−19.3%** |
+| matrix_mult_1 | 155,325 | 0.80 | – | 2,599,401 / 9.7, 3.7 / 0 | 2,545,639 / 8.7, 8.5 / 0 | **−2.1%** |
+| matrix_mult_a | 149,650 | 0.60 | – | 4,108,286 / 4.5, 2.8 / 0 | 3,929,337 / 3.4, 5.9 / 0 | **−4.4%** |
+| matrix_mult_b | 146,435 | 0.60 | 3 | 4,921,917 / 7.0, 2.6 / 2 | 3,959,467 / 5.5, 2.8 / 2 | **−19.6%** |
+| edit_dist_a | 127,413 | 0.46 | 1 | 4,853,754 / 18.4, 23.8 / 6 | 4,623,370 / 17.4, 19.6 / 6 | **−4.7%** |
+| des_perf_a | 108,288 | 0.43 | 4 | 2,605,104 / 3.1, 3.5 / 10 | 2,630,655 / 5.3, 6.9 / 0 | +1.0% |
+| des_perf_b | 112,644 | 0.50 | 12 | 1,814,128 / 0.3, 0.7 / 0 | 1,875,095 / 0.3, 0.7 / 0 | +3.4% |
+| pci_bridge32_b | 28,914 | 0.14 | 3 | 911,436 / 0.2, 1.0 / 0 | 968,905 / 0.8, 1.7 / 0 | +6.3% |
+| pci_bridge32_a | 29,517 | 0.38 | 4 | 542,219 / 1.5, 2.4 / 0 | 976,752 / 10.6, 13.4 / 0 | +80.1% |
+
+Wire is early-global-route wirelength in µm. Overflow is the share of gcells
+over capacity (%), horizontal and vertical. Viol is the number of instances
+`check_place` flags. The 6, 6 and 2 on edit_dist_a, fft_b and matrix_mult_b
+are the benchmark's own macros, off the manufacturing grid, in both columns.
+
+- **Without fence regions (7 designs), the placer wins on wire every time:**
+  2–41% less than Innovus. It also has less horizontal overflow in all 7.
+- **Vertical overflow is often worse:** higher on 5 of the 7 (e.g.
+  matrix_mult_1: 8.5% vs 3.7%). The placer's hotspot area is also larger on
+  fft_a, matrix_mult_a and matrix_mult_b (e.g. 2,078 vs 1,110 on matrix_mult_a).
+- **check_place:** apart from those macros, the placer's placements have no
+  violations. Innovus's have 9–35 on four designs (pins too close to the power
+  mesh), and 10 cells outside their fence on des_perf_a.
+  - The placer keeps M1 pins 0.2 µm from the metal2 stripes; that margin
+    came from Innovus's reports on fft_1.
+  - It also keeps them 0.2 µm from fixed macros' metal2 obstructions: on
+    fft_a an M2 output pin abutting a macro was reported as an overlap.
+- **With fence regions the result is mixed:** better on matrix_mult_b and
+  edit_dist_a, within 1–6% on three designs, and much worse on
+  pci_bridge32_a (+80% wire, 10–14% overflow). In pci_bridge32_a the area
+  outside the fences is already 54% full against a 38% limit. The placer
+  spreads it to the limit and pays in wire; Innovus packs it tighter.
+  - Scored by the contest's density penalty, the two end up close:
+    f_of 0.21 for the placer vs 0.23 for Innovus.
+  - Placing pci_bridge32_a at density 0.6 instead gives HPWL 416k µm,
+    f_of 0.24 (Innovus: 391k µm, 0.23).
+- **Edge spacing:** the placer's checker finds edge-spacing violations in
+  Innovus's placements of all four designs with edge types. `check_place`
+  does not flag them. The placer's own placements meet the table.
+- **Run time:** 20–333 s for the whole flow on one laptop thread, vs 71–1,015 s
+  for Innovus placement with up to 8 threads. The machines differ.
+- **Detailed routing (fft_1):** NanoRoute (`route_design`) on both placements
+  gives 542,499 µm of wire and 1,998 DRC violations for the placer, vs
+  731,906 µm and 97,381 for Innovus. Innovus's placement of fft_1 is the most
+  congested of the set (19.8% H overflow after early global routing).
+
+### Superblue
+
+Two 28 nm designs from the same suite were placed and judged the same way, with
+routing on metal2–7:
+
+| Design | Cells | Limit | Innovus: wire / overflow H, V / hotspot | **Placer: wire / overflow H, V / hotspot** | Wire |
+|---|---|---|---|---|---|
+| superblue11_a | 925,616 | 0.65 | 52,850,100 / 1.1, 0.7 / 1,470 | 47,400,154 / 4.0, 3.3 / 20,097 | **−10.3%** |
+| superblue16_a | 680,450 | 0.55 | 33,900,757 / 6.1, 1.5 / 3,084 | 33,044,600 / 7.8, 3.6 / 14,299 | **−2.5%** |
+
+- **Less wire, much more congestion.** The placer's overflow is 1.3–5× higher
+  and its hotspot score 5–14× higher. Wirelength alone does not make these
+  placements better; congestion-driven spreading would be the next step.
+- **check_place:** both tools have the same 206 / 104 overlaps, all between
+  the benchmark's fixed macros. The placer has one cell with a blocked pin on
+  superblue11_a, Innovus none.
+  - Pins here must also clear the short metal2 straps along the row edges and
+    the macros' metal1 obstructions (`-pin_obs metal1 -pin_obs metal2`).
+    Without that, 813 / 939 cells had pins Innovus could not reach.
+  - The rows are half empty, so blocked cells go to the nearest free gap.
+    46k–64k cells move, for under 0.3% HPWL.
+- **Run time:** 1,297 / 1,617 s for the placer (three designs at once on the
+  laptop), vs 6,692 / 7,882 s for Innovus.
+
+The Innovus baseline needed one fix to be fair. read_def creates the fence
+groups but matches none of their patterns (`h0b/*`), because the instance
+names are flat (`h0b/x` is one escaped name). `place_design` then deletes the
+empty groups and places the design without fences. `ispd_judge.tcl` fills the
+groups by glob on the full names. Without this, Innovus's pci_bridge32_a used
+9% less wire than with the fences.
+
+What it took:
+
+- **Pin access on a dense mesh:** a pin shape on a stripe's own layer is a
+  short. A blocked cell is first fixed by re-placing it and its row neighbours
+  in order: minimum displacement, by dynamic programming over sites
+  (`-pin_repair_local`). On des_perf_1 (91% full), moving blocked cells to the
+  nearest free gap instead added 33% HPWL and left 39 cells with no place.
+- **Fence regions:** one density field per region, plus one for the rest, which
+  sees the fences as blocked (as in DREAMPlace 3.0). Legalization and detailed
+  placement keep each cell in its own area.
+- **Global placement robustness:**
+  - bins are never shorter than a row (finer bins stalled fft_2 at overflow
+    0.11, with 30% more wire);
+  - a stall check ends global placement when the overflow stops improving;
+  - a divergence check rolls back to the best late snapshot. On
+    superblue16_a the step blew up after overflow 0.13 (HPWL 3.0e7 → 6.6e8 µm).
+- **Routing demand vs supply** (`-route_layers 2 5`): RUDY split into horizontal
+  and vertical demand, against the tracks of each layer minus power wires,
+  layer blockages and macro OBS.
+  - `-route_derate 0.7` counts 70% of the tracks as supply.
+  - At that setting, on fft_1 the report ranks Innovus's placement and the
+    placer's the same way Innovus's global router does.
+- **Congestion-driven spreading** (`-inflate`, RePlAce-style cell inflation by
+  the bin's demand/supply ratio) is implemented but did not help. On fft_a it
+  raised eGR overflow from 6.5% to 9.0% (H) and wire by 14%. With full supply
+  counted it was neutral (6.7%) at 6% more wire. It is off by default.
 
 ## Method
 
@@ -469,8 +604,22 @@ its iterations.
 `-scan_eco` write the new scan DEF and the Innovus rewiring script.
 `-scan_enable PORT` names the scan-enable port (default `scan_en`).
 
-`-pin_obs LAYER` treats the special-net wires on LAYER as pin obstructions.
+`-pin_obs LAYER` treats the special-net wires on LAYER as pin obstructions,
+`-pin_obs_margin UM` keeps pins that far from them, and `-pin_repair_local`
+fixes blocked pins by re-placing row neighbours first.
 `-preroute_obs LAYER` treats them as placement blockages.
+
+`-route_layers LO HI` reports routing demand against track supply on metal
+LO–HI (`-route_derate F`: share of the tracks counted). `-inflate` turns on cell
+inflation from that map during global placement. `-fof` reports the ISPD 2015
+density penalty with `-density` as the limit.
+
+```bash
+# ISPD 2015: place the Suite A designs, judge one in Innovus
+scripts/ispd_place.sh ispd2015/ out/
+PL_BENCH=ispd2015/mgc_fft_1 PL_TOP=fft PL_MODE=eval PL_DEF=out/mgc_fft_1.def PL_OUT=judge/ \
+  innovus -stylus -no_gui -files scripts/ispd_judge.tcl
+```
 
 ## Reproducing the Innovus comparison
 
@@ -487,12 +636,18 @@ and `scripts/sdf_wire_fit.py`.
 
 ## Limits
 
-- **Designs tested:** three (AES, `systolic_mac`, `fir_core`), 7k–29k cells,
-  at 30% and 60% utilization, all in ASAP7. No congestion-driven spreading
-  (cell inflation) and no macros; none of the designs had routing congestion
-  to test it on.
-- **Pin access:** only the two stripe rules above, fitted to Innovus's
-  violations on ASAP7. No routing-track analysis.
+- **Designs tested:** the course designs in ASAP7, the 13 ISPD 2015 Suite A
+  designs (29k–155k cells, 65 nm) and two of its three superblue designs
+  (0.7M–0.9M cells, 28 nm). superblue12 (1.3M cells) was not judged.
+- **Superblue congestion:** less wire than Innovus but 1.3–5× its routing
+  overflow; the placer does not yet trade wire for routability at that size.
+- **Fence regions:** spread to the density limit even when the area outside the
+  fences is already over it, which costs wire (pci_bridge32_a). No GPU path for
+  fences or inflation.
+- **Congestion-driven spreading:** implemented, but it did not reduce
+  overflow on the one design tried (fft_a).
+- **Pin access:** only the stripe rules above (and the 0.2 µm margin on ISPD),
+  fitted to Innovus's violations. No routing-track analysis.
 - **Timing:** single corner, ideal clocks, no buffering or sizing. Placement
   does not change the netlist.
 - **Threads:** the CPU path is single-threaded. With `-gpu`, only the Nesterov

@@ -15,6 +15,16 @@ struct Cell {
   double x = 0, y = 0;
   bool fixed = false;
   bool flip = false;  // FS orientation (mirrored about the x axis)
+  int region = -1;    // fence region the cell must be placed in, -1 for none
+  int edge_l = 0, edge_r = 0;  // LEF58 edge types of the left and right edges
+};
+
+// A fence region: its cells must be placed inside the union of the
+// rectangles, and no other movable cell may be placed there.
+struct Region {
+  std::string name;
+  std::vector<Rect> rects;  // DBU
+  bool contains(double x0, double y0, double x1, double y1) const;  // box inside one rectangle
 };
 
 struct Pin {
@@ -40,6 +50,7 @@ struct Net {
 // where fixed cells or blockages cover them.
 struct Segment {
   double xl = 0, xh = 0;
+  int region = -1;  // fence region the segment lies in, -1 for the default area
 };
 struct Row {
   double y = 0, h = 0;
@@ -66,6 +77,23 @@ struct Db {
   std::vector<Rect> pin_obs;
   std::vector<int> pin_obs_layer;  // metal number of each pin_obs shape
   double row_h = 0, site_w = 0;
+  // Routing layers from the technology LEF (pitch in DBU) and the routing
+  // obstructions on them: special-net wires, DEF layer blockages and the
+  // OBS shapes of fixed macros. Used for the routing supply estimate.
+  struct RouteLayer {
+    int metal = 0;
+    bool horizontal = false;
+    double pitch = 0;
+  };
+  std::vector<RouteLayer> route_layers;
+  std::vector<std::pair<int, Rect>> route_obs;  // (metal, shape)
+  std::vector<Region> regions;
+  std::vector<EdgeSpacing> edge_spacing;  // DBU
+  double edge_space(int a, int b) const;
+  // Required gap between cell a on the left and cell b on its right (DBU).
+  double edge_gap(int a, int b) const {
+    return edge_spacing.empty() ? 0 : edge_space(cells[size_t(a)].edge_r, cells[size_t(b)].edge_l);
+  }
 
   double pin_x(const Pin& p) const { return cells[size_t(p.cell)].x + p.dx; }
   double pin_y(const Pin& p) const {
@@ -82,6 +110,10 @@ struct Db {
   // there is no room for a via up. (Fitted to every pin-access violation
   // Innovus reported for ASAP7 scan flops, whose D/SI/SE pins are on M2.)
   bool pins_clear(int c, double x, double y, bool flip) const;
+  // pin_obs by y band (built on first use; rebuilt if pin_obs grows)
+  mutable std::vector<std::vector<int>> obs_band;
+  mutable double obs_band_h = 0, obs_band_y0 = 0;
+  mutable size_t obs_band_n = 0;
   double net_hpwl(int n) const;
   // Rectilinear minimum spanning tree length of a net's pins (Prim, O(p^2)), DBU.
   // Tracks the routed length of clustered many-pin nets better than HPWL.
@@ -99,11 +131,20 @@ struct BuildOptions {
   // Special-net wires on these layers must not cover a signal pin (the cell
   // itself may overlap them): the precise form of the rule above.
   std::vector<std::string> pin_obs_layers;
+  double pin_obs_margin = 0;  // um added around each pin obstruction (wire spacing + half a via pad)
   // Left out of placement (like Innovus place_global_ignore_scan): these
   // (component, pin) connections and these nets.
   std::vector<std::pair<std::string, std::string>> ignore_pins;
   std::vector<std::string> ignore_nets;
 };
+
+// Metal number of a layer name ("M2", "metal2" -> 2), 0 if it is not a metal layer.
+int metal(const std::string& layer);
+
+// Edge padding for legalization: widens each cell by enough whitespace on
+// its typed edges that any two abutting padded cells meet the edge spacing
+// table. pad_l/pad_r per cell, DBU, multiples of the site width.
+void edge_pads(const Db& db, std::vector<double>& pad_l, std::vector<double>& pad_r);
 
 // Movable: every unplaced or PLACED component. FIXED components, I/O pins and
 // placement blockages are fixed. Rows get their segments from the fixed objects.

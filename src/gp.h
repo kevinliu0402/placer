@@ -35,6 +35,17 @@ struct GpOptions {
   // callback may change net weights. Cell positions in the Db are current.
   std::vector<double> checkpoints;
   std::function<void(Db&, double overflow)> on_checkpoint;
+  // Routability (RePlAce-style cell inflation): when the overflow first drops
+  // below each value in inflate_at, `inflate` gets the current placement and
+  // returns an area factor (>= 1) per cell (indexed like Db::cells). Cells
+  // grow by it (both sides by its square root), up to inflate_max in total;
+  // the growth of each density field is capped at inflate_budget of its free
+  // whitespace (target density x free area - cell area), and the field's
+  // fillers shrink to keep the total at the target. CPU only.
+  std::vector<double> inflate_at;
+  std::function<void(const Db&, std::vector<double>& factor)> inflate;
+  double inflate_max = 2.5;
+  double inflate_budget = 0.9;
 };
 
 struct GpResult {

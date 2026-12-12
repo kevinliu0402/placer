@@ -1,5 +1,7 @@
 // Unit tests on a small hand-written LEF/DEF: readers, writer, legalizer,
-// detailed placement and the full flow on a chain of cells.
+// detailed placement and the full flow on a chain of cells; and on a small
+// ISPD 2015 style design: technology LEF, edge types, fence regions, layer
+// blockages, routing supply and the contest density penalty.
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -114,7 +116,345 @@ static std::string make_def(int n) {
   return o.str();
 }
 
+
+// ISPD 2015 style inputs: technology LEF with routing layers and an edge
+// spacing table, cells with edge types, a fixed block with OBS.
+static const char* kTechLef = R"(
+VERSION 5.8 ;
+UNITS
+  DATABASE MICRONS 1000 ;
+END UNITS
+PROPERTYDEFINITIONS
+  MACRO LEF58_EDGETYPE STRING ;
+  LIBRARY LEF58_CELLEDGESPACINGTABLE STRING
+"CELLEDGESPACINGTABLE
+  EDGETYPE 1 1 0.400
+  EDGETYPE 1 2 0.400
+  EDGETYPE 2 2 0.000 ; " ;
+END PROPERTYDEFINITIONS
+SITE core
+  CLASS CORE ;
+  SIZE 0.2 BY 2.0 ;
+END core
+LAYER metal1
+  TYPE ROUTING ;
+  DIRECTION HORIZONTAL ;
+  PITCH 0.200 ;
+  WIDTH 0.1 ;
+END metal1
+LAYER via1
+  TYPE CUT ;
+END via1
+LAYER metal2
+  TYPE ROUTING ;
+  DIRECTION VERTICAL ;
+  PITCH 0.200 ;
+  WIDTH 0.1 ;
+END metal2
+LAYER metal3
+  TYPE ROUTING ;
+  DIRECTION HORIZONTAL ;
+  PITCH 0.400 ;
+  WIDTH 0.2 ;
+END metal3
+VIA via12 DEFAULT
+  LAYER metal1 ;
+    RECT -0.05 -0.05 0.05 0.05 ;
+END via12
+END LIBRARY
+)";
+
+static const char* kCellLef = R"(
+VERSION 5.8 ;
+MACRO E1
+  PROPERTY LEF58_EDGETYPE "
+    EDGETYPE LEFT 1 ;
+    EDGETYPE RIGHT 1 ;
+  " ;
+  CLASS CORE ;
+  SIZE 0.8 BY 2.0 ;
+  PIN A
+    DIRECTION INPUT ;
+    PORT
+      LAYER metal1 ;
+        RECT 0.1 0.6 0.2 1.4 ;
+    END
+  END A
+  PIN Y
+    DIRECTION OUTPUT ;
+    PORT
+      LAYER metal1 ;
+        RECT 0.5 0.6 0.6 1.4 ;
+    END
+  END Y
+END E1
+MACRO E2
+  PROPERTY LEF58_EDGETYPE "
+    EDGETYPE LEFT 2 ;
+    EDGETYPE RIGHT 2 ;
+  " ;
+  CLASS CORE ;
+  SIZE 0.8 BY 2.0 ;
+  PIN A
+    DIRECTION INPUT ;
+    PORT
+      LAYER metal1 ;
+        RECT 0.1 0.6 0.2 1.4 ;
+    END
+  END A
+  PIN Y
+    DIRECTION OUTPUT ;
+    PORT
+      LAYER metal1 ;
+        RECT 0.5 0.6 0.6 1.4 ;
+    END
+  END Y
+END E2
+MACRO BLK
+  CLASS BLOCK ;
+  SIZE 8 BY 8 ;
+  PIN P
+    DIRECTION INPUT ;
+    PORT
+      LAYER metal2 ;
+        RECT 0 3.9 0.1 4.1 ;
+    END
+  END P
+  OBS
+    LAYER metal1 ;
+      RECT 0 0 8 8 ;
+    LAYER metal2 ;
+      RECT 0 0 8 8 ;
+  END
+END BLK
+END LIBRARY
+)";
+
+// 20 rows x 200 sites (0.2 um) = 40 x 40 um. Cells f0..f9 in fence region
+// fr (x 0-10 um, y 30-40 um), c0..c29 elsewhere; a fixed block, a placement
+// blockage, a metal3 blockage and a metal2 power stripe.
+static std::string make_ispd_def() {
+  std::ostringstream o;
+  o << "VERSION 5.8 ;\nDESIGN t15 ;\nUNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 40000 40000 ) ;\n";
+  for (int r = 0; r < 20; ++r)
+    o << "ROW R" << r << " core 0 " << r * 2000 << (r % 2 ? " FS" : " N") << " DO 200 BY 1 STEP 200 0 ;\n";
+  o << "COMPONENTS 41 ;\n";
+  for (int i = 0; i < 10; ++i) o << "- f" << i << " " << (i % 2 ? "E1" : "E2") << " ;\n";
+  for (int i = 0; i < 30; ++i) o << "- c" << i << " " << (i % 3 ? "E2" : "E1") << " ;\n";
+  o << "- blk BLK + FIXED ( 30000 4000 ) N ;\nEND COMPONENTS\n";
+  o << "BLOCKAGES 2 ;\n   - PLACEMENT RECT ( 20000 20000 ) ( 24000 24000 ) ;\n"
+       "   - LAYER metal3 RECT ( 0 0 ) ( 10000 10000 ) ;\nEND BLOCKAGES\n";
+  o << "SPECIALNETS 1 ;\n- VDD ( * VDD ) + ROUTED metal2 580 + SHAPE STRIPE ( 15000 0 ) ( * 40000 ) ;\n"
+       "END SPECIALNETS\n";
+  o << "REGIONS 1 ;\n   - fr ( 0 30000 ) ( 10000 40000 ) + TYPE FENCE ;\nEND REGIONS\n";
+  // a chain f0 -> ... -> f9 -> c0 -> ... -> c29 -> blk
+  o << "NETS 40 ;\n";
+  std::vector<std::string> cells;
+  for (int i = 0; i < 10; ++i) cells.push_back("f" + std::to_string(i));
+  for (int i = 0; i < 30; ++i) cells.push_back("c" + std::to_string(i));
+  for (size_t i = 0; i < cells.size(); ++i) {
+    o << "- n" << i << " ( " << cells[i] << " Y ) ";
+    o << (i + 1 < cells.size() ? "( " + cells[i + 1] + " A )" : "( blk P )") << " ;\n";
+  }
+  o << "END NETS\nGROUPS 1 ;\n   - fg f*\n      + REGION fr ;\nEND GROUPS\nEND DESIGN\n";
+  return o.str();
+}
+
+static void ispd_tests() {
+  run("glob patterns and metal layer names", [] {
+    CHECK(glob_match("h0b/*", "h0b/u1/x"));
+    CHECK(!glob_match("h0b/*", "h0a/u1"));
+    CHECK(glob_match("f?", "f3") && !glob_match("f?", "f13"));
+    CHECK(glob_match("*", "") && glob_match("a*b*c", "aXXbYc") && !glob_match("a*b*c", "aXXbY"));
+    CHECK(metal("metal2") == 2 && metal("M3") == 3 && metal("m10") == 10);
+    CHECK(metal("via1") == 0 && metal("poly") == 0);
+  });
+
+  Lef lef;
+  lef.read_text(kTechLef, "tech.lef");
+  lef.read_text(kCellLef, "cells.lef");
+  run("technology LEF: routing layers, edge spacing table; edge types and OBS", [&] {
+    int routing = 0;
+    for (const LefLayer& l : lef.layers) routing += l.routing;
+    CHECK(routing == 3);
+    const LefLayer* m2 = lef.layer("metal2");
+    CHECK(m2 && m2->routing && !m2->horizontal && std::abs(m2->pitch - 0.2) < 1e-9);
+    const LefLayer* m3 = lef.layer("metal3");
+    CHECK(m3 && m3->horizontal && std::abs(m3->pitch - 0.4) < 1e-9);
+    CHECK(lef.edge_spacing.size() == 3);
+    CHECK(std::abs(lef.edge_space(1, 2) - 0.4) < 1e-9 && std::abs(lef.edge_space(2, 1) - 0.4) < 1e-9);
+    CHECK(lef.edge_space(2, 2) == 0);
+    CHECK(lef.macros.at("E1").edge_left == 1 && lef.macros.at("E1").edge_right == 1);
+    CHECK(lef.macros.at("E2").edge_left == 2);
+    CHECK(lef.macros.at("BLK").obs.size() == 2 && lef.macros.at("BLK").cls == "BLOCK");
+  });
+
+  Def def = read_def(make_ispd_def(), "t15.def");
+  run("DEF: regions, groups, layer blockages", [&] {
+    CHECK(def.regions.size() == 1 && def.regions[0].name == "fr" && def.regions[0].type == "FENCE");
+    CHECK(def.regions[0].rects.size() == 1 && def.regions[0].rects[0].yl == 30000);
+    CHECK(def.groups.size() == 1 && def.groups[0].region == "fr" && def.groups[0].patterns.size() == 1);
+    CHECK(def.place_blockages.size() == 1);
+    CHECK(def.route_blockages.size() == 1 && def.route_blockages[0].layer == "metal3");
+  });
+
+  run("db: fence cells and segments, edge pads, routing layers and obstructions", [&] {
+    Db db = build_db(lef, def);
+    int in = 0;
+    for (const Cell& c : db.cells)
+      if (c.comp >= 0 && !c.fixed) in += c.region == 0;
+    CHECK(in == 10);
+    CHECK(db.cells[0].region == 0 && db.cells[10].region == -1);
+    // rows 15-19 (y 30-40 um) start with a fence segment x 0-10 um
+    bool fence_seg = false, plain_seg = true;
+    for (const Row& r : db.rows)
+      for (const Segment& s : r.segs) {
+        if (r.y >= 30000 && s.region == 0) fence_seg = fence_seg || (s.xl == 0 && s.xh == 10000);
+        if (r.y < 30000) plain_seg = plain_seg && s.region == -1;
+      }
+    CHECK(fence_seg && plain_seg);
+    std::vector<double> pl, pr;
+    edge_pads(db, pl, pr);
+    CHECK(pl[1] == 400 && pr[1] == 400);  // f1 is E1: type 1 needs 0.4 um to anything typed
+    CHECK(pl[0] == 0 && pr[0] == 0);      // f0 is E2
+    CHECK(db.edge_gap(1, 3) == 400 && db.edge_gap(0, 2) == 0);
+    CHECK(db.route_layers.size() == 3 && db.route_layers[1].metal == 2 && !db.route_layers[1].horizontal);
+    // special wire (metal2), layer blockage (metal3), block OBS (metal1, metal2)
+    int m1 = 0, m2 = 0, m3 = 0;
+    for (const auto& [mt, r] : db.route_obs) m1 += mt == 1, m2 += mt == 2, m3 += mt == 3;
+    CHECK(m1 == 1 && m2 == 2 && m3 == 1);
+  });
+
+  run("flow with fences and edge spacing: legal, fence cells inside, others out", [&] {
+    Db db = build_db(lef, def);
+    GpOptions g;
+    g.target_density = 0.7;
+    g.verbose = false;
+    global_place(db, g);
+    for (int c : db.movable) {  // global placement keeps fence cells in the fence box
+      const Cell& cell = db.cells[size_t(c)];
+      if (cell.region == 0) CHECK(cell.x >= -1 && cell.x + cell.w <= 10001 && cell.y >= 29999);
+    }
+    LegalResult l = legalize(db);
+    CHECK(l.failed == 0);
+    DpOptions dp;
+    dp.verbose = false;
+    detailed_place(db, dp);
+    CHECK(check_legal(db).empty());
+    bool ok = true;
+    for (int c : db.movable) {
+      const Cell& cell = db.cells[size_t(c)];
+      bool inside = db.regions[0].contains(cell.x, cell.y, cell.x + cell.w, cell.y + cell.h);
+      ok = ok && inside == (cell.region == 0);
+    }
+    CHECK(ok);
+  });
+
+  run("check_legal reports edge spacing and fence violations", [&] {
+    Db db = build_db(lef, def);
+    GpOptions g;
+    g.target_density = 0.7;
+    g.verbose = false;
+    global_place(db, g);
+    legalize(db);
+    CHECK(check_legal(db).empty());
+    // put c0 (E1) right against c1 (E2) on row 0
+    Cell& a = db.cells[10];
+    Cell& b = db.cells[11];
+    for (Cell& c : db.cells)
+      if (c.comp >= 0 && !c.fixed && c.y == 0 && &c != &a && &c != &b) c.y = 2000 * 10;  // clear row 0 (rough)
+    a.x = 1000, a.y = 0, a.flip = false;
+    b.x = 1800, b.y = 0, b.flip = false;
+    std::string bad = check_legal(db);
+    CHECK(bad.find("edge spacing") != std::string::npos || bad.find("overlap") != std::string::npos);
+    Db db2 = build_db(lef, def);
+    global_place(db2, g);
+    legalize(db2);
+    // c2 into a free spot of the fence (top row, x 0-10 um)
+    double fx = -1;
+    for (double x = 0; x + 800 <= 10000 && fx < 0; x += 200) {
+      bool free = true;
+      for (const Cell& o : db2.cells)
+        if (o.comp >= 0 && o.y == 38000 && o.x < x + 800 && o.x + o.w > x) free = false;
+      if (free) fx = x;
+    }
+    CHECK(fx >= 0);
+    db2.cells[12].x = fx, db2.cells[12].y = 38000, db2.cells[12].flip = db2.rows[19].flip;
+    CHECK(check_legal(db2).find("fence") != std::string::npos);
+  });
+
+  run("routing supply map: blocked layers have no tracks; demand appears", [&] {
+    Db db = build_db(lef, def);
+    GpOptions g;
+    g.target_density = 0.7;
+    g.verbose = false;
+    global_place(db, g);
+    RouteMap m = route_map(db, 4.0, 2, 3);
+    CHECK(m.nx == 10 && m.ny == 10);
+    // bin (0,0): metal3 blocked, metal2 free -> no horizontal supply, 5 tracks/um vertical
+    CHECK(m.sh[0] == 0 && std::abs(m.sv[0] - 5.0) < 1e-6);
+    // bin over the block (x 30-38, y 4-12 um): metal2 covered, metal3 free
+    size_t k = size_t(1) * size_t(m.nx) + 8;
+    CHECK(m.sv[k] == 0 && std::abs(m.sh[k] - 2.5) < 1e-6);
+    double d = 0;
+    for (size_t i = 0; i < m.dh.size(); ++i) d += m.dh[i] + m.dv[i];
+    CHECK(d > 0);
+    RouteMap h = route_map(db, 4.0, 2, 3, 500, 0.5);
+    CHECK(std::abs(h.sv[0] - 2.5) < 1e-6);
+  });
+
+  run("contest density penalty: zero when spread, positive for a pile", [&] {
+    Db db = build_db(lef, def);
+    GpOptions g;
+    g.target_density = 0.7;
+    g.verbose = false;
+    global_place(db, g);
+    legalize(db);
+    CHECK(density_overflow(db, 0.9) < 0.05);
+    for (int c : db.movable) {
+      Cell& cell = db.cells[size_t(c)];
+      if (cell.region < 0) cell.x = 12000, cell.y = 12000;
+    }
+    CHECK(density_overflow(db, 0.1) > 0.2);  // 48 um^2 in one 16 x 16 um bin
+  });
+
+  run("pin access: local repair clears a pin under a same-layer stripe", [&] {
+    BuildOptions bo;
+    bo.pin_obs_layers = {"metal2"};
+    bo.pin_obs_margin = 0.2;
+    Db db = build_db(lef, def, bo);
+    // the block's metal2 OBS (x 30-38 um) and the stripe, each with the margin
+    CHECK(db.pin_obs.size() == 2);
+    CHECK(db.pin_obs[0].xl == 30000 - 200 && db.pin_obs[0].xh == 38000 + 200);
+    CHECK(db.pin_obs[1].xl == 15000 - 290 - 200);
+    GpOptions g;
+    g.target_density = 0.7;
+    g.verbose = false;
+    global_place(db, g);
+    legalize(db);
+    // put c5 with its pins on the stripe's via room: M1 pin A at x 15.0-15.1
+    Cell& c = db.cells[15];
+    c.x = 14900;
+    c.y = 10000;
+    c.flip = false;
+    for (Cell& o : db.cells)
+      if (&o != &c && o.comp >= 0 && !o.fixed && o.y == 10000) o.y = 12000;  // rough: clear the row
+    legalize(db);
+    int failed = -1;
+    repair_pin_access(db, &failed, true);
+    CHECK(failed == 0);
+    bool clear = true;
+    for (int m : db.movable) {
+      const Cell& x = db.cells[size_t(m)];
+      clear = clear && db.pins_clear(m, x.x, x.y, x.flip);
+    }
+    CHECK(clear);
+    CHECK(check_legal(db).empty());
+  });
+}
+
 int main() {
+  ispd_tests();
   Lef lef;
   lef.read_text(kLef, "t.lef");
 

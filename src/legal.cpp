@@ -16,7 +16,7 @@ struct Cluster {
 };
 
 struct Seg {
-  int row = -1;
+  int row = -1, region = -1;
   double xl = 0, xh = 0, used = 0;
   std::vector<Cluster> cl;
   std::vector<int> cells;  // in x order (Abacus: in insertion order, which is x order)
@@ -35,6 +35,7 @@ std::vector<Seg> make_segs(const Db& db, std::vector<std::vector<int>>& row_segs
     for (const Segment& s : db.rows[r].segs) {
       Seg g;
       g.row = int(r);
+      g.region = s.region;
       g.xl = s.xl;
       g.xh = s.xh;
       row_segs[r].push_back(int(segs.size()));
@@ -52,12 +53,46 @@ int nearest_row(const Db& db, double y) {
   return k;
 }
 
+// Widens every cell by its edge padding (see edge_pads) for the lifetime of
+// the object: x moves left by the left pad and pin offsets move right, so
+// absolute pin positions do not change.
+struct Padded {
+  Db& db;
+  std::vector<double> pl, pr;
+  bool any = false;
+  explicit Padded(Db& d) : db(d) {
+    edge_pads(db, pl, pr);
+    for (size_t k = 0; k < pl.size(); ++k) any = any || pl[k] > 0 || pr[k] > 0;
+    if (any) shift(1);
+  }
+  ~Padded() {
+    if (any) shift(-1);
+  }
+  void shift(double s) {
+    for (size_t k = 0; k < db.cells.size(); ++k) {
+      if (pl[k] == 0 && pr[k] == 0) continue;
+      Cell& c = db.cells[k];
+      c.x -= s * pl[k];
+      c.w += s * (pl[k] + pr[k]);
+      auto move_pin = [&](Pin& p) {
+        p.dx += s * pl[k];
+        for (auto& [a, b] : p.xspans) a += s * pl[k], b += s * pl[k];
+        for (Pin::Shape& sh : p.shapes) sh.xl += s * pl[k], sh.xh += s * pl[k];
+      };
+      for (int p : db.cell_pins[k]) move_pin(db.pins[size_t(p)]);
+      if (k < db.cell_unrouted.size())
+        for (int p : db.cell_unrouted[k]) move_pin(db.unrouted_pins[size_t(p)]);
+    }
+  }
+};
+
 }  // namespace
 
 // ------------------------------------------------------------------ Abacus
 
 LegalResult legalize(Db& db) {
   auto t0 = std::chrono::steady_clock::now();
+  Padded padded(db);
   LegalResult res;
   std::vector<std::vector<int>> row_segs;
   std::vector<Seg> segs = make_segs(db, row_segs);
@@ -126,6 +161,7 @@ LegalResult legalize(Db& db) {
         std::array<std::pair<double, int>, 2> cand{{{1e300, -1}, {1e300, -1}}};
         for (int si : row_segs[size_t(r)]) {
           const Seg& s = segs[size_t(si)];
+          if (s.region != cell.region) continue;
           if (s.xh - s.xl - s.used < cell.w - 1e-6) continue;
           double dist = tx < s.xl ? s.xl - tx : (tx > s.xh - cell.w ? tx - (s.xh - cell.w) : 0);
           if (dist < cand[0].first) {
@@ -208,6 +244,9 @@ std::string check_legal(const Db& db) {
     for (int si : row_segs[size_t(r)])
       if (cell.x >= segs[size_t(si)].xl - 1e-6 && cell.x + cell.w <= segs[size_t(si)].xh + 1e-6) seg = si;
     if (seg < 0) return cell.name + ": outside the row segments (overlaps a fixed object or the row end)";
+    if (segs[size_t(seg)].region != cell.region)
+      return cell.name + (cell.region < 0 ? ": inside a fence region it does not belong to"
+                                          : ": outside its fence region " + db.regions[size_t(cell.region)].name);
     if (!db.pins_clear(c, cell.x, cell.y, cell.flip)) return cell.name + ": a signal pin is under a pin obstruction";
     segs[size_t(seg)].cells.push_back(c);
   }
@@ -217,6 +256,8 @@ std::string check_legal(const Db& db) {
       const Cell& a = db.cells[size_t(s.cells[k - 1])];
       const Cell& b = db.cells[size_t(s.cells[k])];
       if (a.x + a.w > b.x + 1e-6) return a.name + " overlaps " + b.name;
+      double gap = db.edge_gap(s.cells[k - 1], s.cells[k]);
+      if (gap > 0 && a.x + a.w + gap > b.x + 1e-6) return a.name + " and " + b.name + ": edge spacing below the rule";
     }
   }
   return "";
@@ -279,14 +320,116 @@ struct DpState {
     return false;
   }
 
-  // Moves every cell with a blocked pin to the nearest gap position where its
-  // pins are clear. Returns the number moved; failed counts cells with no spot.
-  int repair(int& failed) {
+  // Re-places a window of cells around cell c in its segment, keeping their
+  // order, so that every pin is clear: dynamic programming over the site
+  // positions with the displacement from the current positions as the cost.
+  // The window grows until a solution exists. Returns false if none does
+  // within the whole segment.
+  bool repair_window(int c) {
+    int si = cell_seg[size_t(c)];
+    if (si < 0) return false;
+    Seg& s = segs[size_t(si)];
+    const Row& row = db.rows[size_t(s.row)];
+    const double sw = row.site_w;
+    const int n = int(s.cells.size());
+    int idx = int(std::find(s.cells.begin(), s.cells.end(), c) - s.cells.begin());
+    if (idx >= n) return false;
+    // pin obstructions crossing this row, to skip the pin test far from them
+    std::vector<std::pair<double, double>> obs;
+    for (const Rect& r : db.pin_obs)
+      if (r.yh > row.y && r.yl < row.y + row.h) obs.push_back({r.xl, r.xh});
+    std::sort(obs.begin(), obs.end());
+    auto near_obs = [&](double x0, double x1) {
+      auto it = std::lower_bound(obs.begin(), obs.end(), std::make_pair(x1, 1e300));
+      while (it != obs.begin()) {
+        --it;
+        if (it->second > x0) return true;
+        if (it->first < x0 - 1e6) break;
+      }
+      return false;
+    };
+    const double INF = 1e300;
+    // the window may grow to the whole segment unless that is expensive
+    // (cells x sites per try: minutes on superblue's long rows); then it
+    // stops at 128 cells each side
+    const double seg_sites = (s.xh - s.xl) / sw;
+    const int kmax = double(n) * seg_sites <= 5e6 ? n : std::min(n, 128);
+    for (int k : {4, 8, 16, 32, 64, 128, kmax}) {
+      if (k > kmax) continue;
+      int lo = std::max(0, idx - k), hi = std::min(n - 1, idx + k);
+      double L = lo == 0 ? s.xl : db.cells[size_t(s.cells[size_t(lo - 1)])].x + db.cells[size_t(s.cells[size_t(lo - 1)])].w;
+      double R = hi == n - 1 ? s.xh : db.cells[size_t(s.cells[size_t(hi + 1)])].x;
+      L = row.x0 + std::ceil((L - row.x0) / sw - 1e-9) * sw;
+      int S = int(std::floor((R - L) / sw + 1e-9));
+      int m = hi - lo + 1;
+      std::vector<int> wsites(static_cast<size_t>(m));
+      int total = 0;
+      for (int i = 0; i < m; ++i) {
+        wsites[size_t(i)] = int(std::lround(db.cells[size_t(s.cells[size_t(lo + i)])].w / sw));
+        total += wsites[size_t(i)];
+      }
+      if (total > S) {
+        if (k >= kmax) return false;
+        continue;
+      }
+      // g[t] = min over t' <= t of f_{i-1}(t'); arg[i][t] = the t' for cell i-1
+      std::vector<double> f(size_t(S) + 1), g(size_t(S) + 1);
+      std::vector<std::vector<int>> arg(size_t(m), std::vector<int>(size_t(S) + 1, -1));
+      std::vector<int> garg(size_t(S) + 1);
+      for (int i = 0; i < m; ++i) {
+        int cid = s.cells[size_t(lo + i)];
+        const Cell& ci = db.cells[size_t(cid)];
+        for (int t = 0; t <= S; ++t) {
+          f[size_t(t)] = INF;
+          double x = L + t * sw;
+          if (t + wsites[size_t(i)] > S) continue;
+          double prev = 0;
+          if (i > 0) {
+            int tp = t - wsites[size_t(i - 1)];
+            if (tp < 0 || g[size_t(tp)] >= INF) continue;
+            prev = g[size_t(tp)];
+            arg[size_t(i)][size_t(t)] = garg[size_t(tp)];
+          }
+          if (near_obs(x, x + ci.w) && !db.pins_clear(cid, x, row.y, row.flip)) continue;
+          f[size_t(t)] = prev + std::abs(x - ci.x);
+        }
+        double best = INF;
+        int bt = -1;
+        for (int t = 0; t <= S; ++t) {
+          if (f[size_t(t)] < best) best = f[size_t(t)], bt = t;
+          g[size_t(t)] = best;
+          garg[size_t(t)] = bt;
+        }
+      }
+      if (g[size_t(S)] >= INF) {
+        if (k >= kmax) return false;
+        continue;
+      }
+      int t = garg[size_t(S)];
+      for (int i = m - 1; i >= 0; --i) {
+        Cell& ci = db.cells[size_t(s.cells[size_t(lo + i)])];
+        ci.x = L + t * sw;
+        t = arg[size_t(i)][size_t(t)];
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // Moves every cell with a blocked pin to a position where its pins are
+  // clear: to the nearest gap, else by re-placing its neighbors in the row
+  // (repair_window). Returns the number of cells repaired;
+  // failed counts cells with no spot.
+  int repair(int& failed, bool local_first) {
     int moved = 0;
     failed = 0;
     for (int c : db.movable) {
       Cell& cell = db.cells[size_t(c)];
       if (db.pins_clear(c, cell.x, cell.y, cell.flip)) continue;
+      if (local_first && repair_window(c)) {
+        ++moved;
+        continue;
+      }
       int r0 = nearest_row(db, cell.y);
       double best = 1e300, bx = 0;
       int bseg = -1;
@@ -299,6 +442,7 @@ struct DpState {
           const Row& row = db.rows[size_t(r)];
           for (int si : row_segs[size_t(r)]) {
             const Seg& s = segs[size_t(si)];
+            if (s.region != cell.region) continue;
             auto gap = [&](double gl, double gr) {
               double x;
               if (!find_x(c, row, gl, gr, cell.x, x)) return;
@@ -321,7 +465,10 @@ struct DpState {
         }
       }
       if (bseg < 0) {
-        ++failed;
+        if (!local_first && repair_window(c))
+          ++moved;
+        else
+          ++failed;
         continue;
       }
       remove_from(cell_seg[size_t(c)], c);
@@ -426,6 +573,7 @@ struct DpState {
       const Row& row = db.rows[size_t(r)];
       for (int si : row_segs[size_t(r)]) {
         const Seg& s = segs[size_t(si)];
+        if (s.region != cell.region) continue;
         if (ox + cell.w < s.xl - 4 * cell.w || ox > s.xh + 4 * cell.w) continue;
         // gaps (ignoring c itself)
         double prev = s.xl;
@@ -559,11 +707,12 @@ struct DpState {
 
 }  // namespace
 
-int repair_pin_access(Db& db, int* failed) {
+int repair_pin_access(Db& db, int* failed, bool local_first) {
   int f = 0, moved = 0;
   if (!db.pin_obs.empty()) {
+    Padded padded(db);
     DpState st(db);
-    moved = st.repair(f);
+    moved = st.repair(f, local_first);
   }
   if (failed) *failed = f;
   return moved;
@@ -573,6 +722,7 @@ DpResult detailed_place(Db& db, const DpOptions& opt) {
   auto t0 = std::chrono::steady_clock::now();
   DpResult res;
   res.hpwl_before = db.hpwl();
+  Padded padded(db);
   DpState st(db);
   double prev = db.weighted_hpwl();
   for (int pass = 0; pass < opt.passes; ++pass) {
