@@ -18,6 +18,7 @@
 //          nets from floorplan.def): HPWL, legality, timing. -dump_nets f.tsv
 //          writes each net's pin count and HPWL.
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
