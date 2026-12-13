@@ -188,10 +188,23 @@ are the benchmark's own macros, off the manufacturing grid, in both columns.
   does not flag them. The placer's own placements meet the table.
 - **Run time:** 20–333 s for the whole flow on one laptop thread, vs 71–1,015 s
   for Innovus placement with up to 8 threads. The machines differ.
-- **Detailed routing (fft_1):** NanoRoute (`route_design`) on both placements
-  gives 542,499 µm of wire and 1,998 DRC violations for the placer, vs
-  731,906 µm and 97,381 for Innovus. Innovus's placement of fft_1 is the most
-  congested of the set (19.8% H overflow after early global routing).
+- **Detailed routing (fft_1, fft_a):** NanoRoute (`route_design`) on both
+  placements (`PL_ROUTE=1`):
+
+  | Design | Innovus: wire / vias / DRC | **Placer: wire / vias / DRC** | Wire |
+  |---|---|---|---|
+  | fft_1 | 731,792 / 213,701 / 103,223 | 542,490 / 195,301 / 577 | **−25.9%** |
+  | fft_a | 1,455,993 / 239,159 / 1,681 | 1,166,006 / 216,099 / 1,696 | **−19.9%** |
+
+  Wire is routed wirelength in µm; DRC is NanoRoute's final violation count.
+  - fft_1: Innovus's placement is the most congested of the set (19.8% H
+    overflow after early global routing) and does not route cleanly.
+    `check_drc` agrees: 88,313 violations on signal wires vs 560.
+  - fft_a: a tie on violations, with 20% less wire.
+  - `check_drc` also reports errors that involve no signal wire, which are
+    the same with either placement: 1,407 on fft_1 in both runs. On fft_a,
+    via1 cut shorts in the benchmark's own vdd/vss grid fill its 100,000
+    limit, so its `check_drc` counts are not used.
 
 ### Superblue
 
