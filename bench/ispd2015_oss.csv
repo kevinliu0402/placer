@@ -1,0 +1,25 @@
+# ISPD 2015 Suite A (README "Against open-source placers"): this placer (one thread, numbers from
+# ispd2015_innovus.csv) vs OpenROAD (RePlAce global placement + OpenDP, OpenROAD-flow-scripts image
+# 26Q4-712-g4106cd30f, 6 threads) vs DREAMPlace (commit 4adf954, CPU build, 6 threads, the authors' ISPD 2015
+# configs). All three at the contest density limit, judged by scripts/ispd_judge.tcl on the placement only.
+# egr = early global route on metal2-5: wire (um) and overflow (% of gcells, H / V); viol = instances
+# check_place flags, split into pin_acc (M1 pins under the metal2 power stripes), edge (cell edge spacing),
+# fence (outside its fence / inside another), ovl (overlap or off the placement grid); the benchmark's own
+# off-grid macros (edit_dist_a, fft_b, matrix_mult_b) are left out. hpwl and fof (contest density penalty)
+# from placer -eval. place_s: placer whole run; OpenROAD global + detailed placement; DREAMPlace whole run.
+# or_note: failed = OpenROAD's legalizer left cells illegal and wrote no placement; wide = legalized only with
+# -use_diamond_legalizer -max_displacement {5000 1000}.
+design,cells,limit,fences,pl_egr_wl_um,pl_ovf_H%,pl_ovf_V%,pl_viol,pl_pin_acc,pl_edge,pl_fence,pl_ovl,pl_hpwl_um,pl_fof,pl_place_s,or_egr_wl_um,or_ovf_H%,or_ovf_V%,or_viol,or_pin_acc,or_edge,or_fence,or_ovl,or_hpwl_um,or_fof,or_place_s,dp_egr_wl_um,dp_ovf_H%,dp_ovf_V%,dp_viol,dp_pin_acc,dp_edge,dp_fence,dp_ovl,dp_hpwl_um,dp_fof,dp_place_s,or_note
+des_perf_1,112644,0.906,0,1361999,7.41,3.71,0,0,0,0,0,1160880,0.0128,297,,,,,,,,,,,,1307171,6.72,5.89,9244,7352,1623,0,0,1111280,0.0082,25.761,failed
+des_perf_a,108288,0.429,4,2630655,5.32,6.91,0,0,0,0,0,2351610,0.2427,333,2631940,4.02,5.46,1745,1408,0,57,213,2368770,0.1716,136.0,2510951,3.73,5.66,7613,7053,0,154,0,2226490,0.1622,89.256,
+des_perf_b,112644,0.497,12,1875095,0.31,0.66,0,0,0,0,0,1651930,0.1702,311,1874140,0.14,0.30,1794,1471,0,164,77,1675830,0.1043,95.2,2021945,0.33,0.64,7821,7186,0,285,0,1794810,0.1061,199.508,
+edit_dist_a,127413,0.455,1,4623370,17.38,19.55,0,0,0,0,0,4203690,0.1848,204,,,,,,,,,,,,4680217,17.62,18.85,9270,8420,0,36,0,4261680,0.1216,68.663,failed
+fft_1,32281,0.835,0,523557,5.88,2.01,0,0,0,0,0,432906,0.0132,20,517503,5.16,2.82,810,666,0,0,0,434245,0.0208,69.9,504733,5.32,3.42,8735,2220,6721,0,0,415751,0.0131,15.140,
+fft_2,32281,0.650,0,474261,26.02,0.25,0,0,0,0,0,378923,0.0179,22,467448,24.74,0.21,542,394,0,0,0,380646,0.0096,38.4,479896,24.96,0.69,6610,2107,4597,0,0,384779,0.0107,15.476,
+fft_a,30625,0.500,0,857878,6.43,1.23,0,0,0,0,0,680319,0.0500,50,772372,5.74,0.98,504,357,0,0,18,613630,0.0238,40.1,800263,5.91,1.19,2150,1942,0,0,2,630943,0.0118,9.990,
+fft_b,30625,0.600,0,1135204,15.55,5.52,0,0,0,0,0,926479,0.0206,64,1051112,13.63,4.76,518,379,0,0,20,867298,0.0066,36.4,1046142,13.01,5.13,2187,1981,0,0,0,846535,0.0143,10.097,
+matrix_mult_1,155325,0.802,0,2545639,8.72,8.54,0,0,0,0,0,2242450,0.0161,178,3502431,25.58,17.96,3140,2872,0,0,0,3196270,0.0683,647.8,2429659,8.32,9.23,16463,10105,6175,0,0,2128650,0.0102,30.746,wide
+matrix_mult_a,149650,0.600,0,3926752,3.39,5.79,0,0,0,0,0,3482770,0.0217,246,3658815,1.57,3.22,2047,1839,0,0,0,3299550,0.0075,238.5,3402043,1.79,3.90,10223,9697,0,0,0,3036640,0.0120,34.345,
+matrix_mult_b,146435,0.600,3,3959245,5.58,2.80,0,0,0,0,0,3361150,0.0252,264,3676899,3.24,2.20,2194,1812,0,174,52,3220900,0.0158,237.5,3724464,4.45,2.92,10010,9167,0,102,281,3152070,0.0135,121.747,
+pci_bridge32_a,29517,0.384,4,976752,10.56,13.38,0,0,0,0,0,740894,0.2059,48,558426,1.92,2.76,675,447,0,106,105,377995,0.1846,21.1,567580,1.76,2.45,2133,1858,0,140,0,395230,0.1803,70.781,
+pci_bridge32_b,28914,0.143,3,968905,0.77,1.72,0,0,0,0,0,768489,0.3697,73,981056,1.07,1.80,405,339,0,16,24,765184,0.2765,20.9,802597,0.52,1.87,2050,1779,0,129,0,642510,0.4857,59.314,

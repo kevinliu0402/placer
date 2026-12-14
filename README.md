@@ -6,7 +6,7 @@ It was tested on an AES core in 4x-scaled ASAP7 (15,468 movable cells, 15,512
 nets), two more course designs, the 13 Suite A designs of the ISPD 2015
 placement contest (fixed macros, fence regions, density limits, a dense power
 mesh) and two of its superblue designs (0.7M–0.9M cells). Cadence Innovus judged its output against Innovus's own `place_design`
-on the same floorplans.
+on the same floorplans, and on ISPD 2015 also against OpenROAD and DREAMPlace.
 
 ```
 LEF + floorplan DEF
@@ -279,6 +279,102 @@ are the benchmark's own macros, off the manufacturing grid, in both columns.
     the same with either placement: 1,407 on fft_1 in both runs. On fft_a,
     via1 cut shorts in the benchmark's own vdd/vss grid fill its 100,000
     limit, so its `check_drc` counts are not used.
+
+### Against open-source placers (OpenROAD, DREAMPlace)
+
+Innovus is one reference. Two academic placers give a second one, on the same 13 designs
+and the same judge:
+
+- **OpenROAD:** RePlAce-based global placement (`global_placement -routability_driven`),
+  OpenDP legalization (`detailed_placement -pdn_aware`) and `improve_placement`. This is the
+  OpenROAD-flow-scripts sequence, run in the `openroad/orfs:26Q4-712-g4106cd30f` image.
+- **DREAMPlace:** commit 4adf954, built for CPU (`scripts/oss/Dockerfile.dreamplace`). It runs
+  with the authors' own ISPD 2015 configs, with three changes:
+  - CPU instead of GPU;
+  - 6 threads;
+  - its built-in detailed placer instead of NTUPlace3, a binary it does not ship.
+
+  Its multi-threaded CPU run is not bit-reproducible: a second fft_a run moved HPWL by 0.1%.
+  OpenROAD's runs are.
+
+All three placers target the contest density limit. Each placed DEF is cut down to its
+COMPONENTS (`scripts/oss/comp_only.py`), so Innovus reads every result on the same contest
+floorplan. Innovus then runs the same `check_place` and early global routing as above.
+
+| Design | Limit | Fences | Placer: eGR wire / viol | OpenROAD: eGR wire / viol | DREAMPlace: eGR wire / viol |
+|---|---|---|---|---|---|
+| des_perf_1 | 0.91 | – | 1,361,999 / 0 | failed to legalize | 1,307,171 (−4.0%) / 9,244 |
+| fft_1 | 0.83 | – | 523,557 / 0 | 517,503 (−1.2%) / 810 | 504,733 (−3.6%) / 8,735 |
+| fft_2 | 0.65 | – | 474,261 / 0 | 467,448 (−1.4%) / 542 | 479,896 (+1.2%) / 6,610 |
+| fft_a | 0.50 | – | 857,878 / 0 | 772,372 (−10.0%) / 504 | 800,263 (−6.7%) / 2,150 |
+| fft_b | 0.60 | – | 1,135,204 / 0 | 1,051,112 (−7.4%) / 518 | 1,046,142 (−7.8%) / 2,187 |
+| matrix_mult_1 | 0.80 | – | 2,545,639 / 0 | 3,502,431 (+37.6%) / 3,140 ¹ | 2,429,659 (−4.6%) / 16,463 |
+| matrix_mult_a | 0.60 | – | 3,926,752 / 0 | 3,658,815 (−6.8%) / 2,047 | 3,402,043 (−13.4%) / 10,223 |
+| matrix_mult_b | 0.60 | 3 | 3,959,245 / 0 | 3,676,899 (−7.1%) / 2,194 | 3,724,464 (−5.9%) / 10,010 |
+| edit_dist_a | 0.46 | 1 | 4,623,370 / 0 | failed to legalize | 4,680,217 (+1.2%) / 9,270 |
+| des_perf_a | 0.43 | 4 | 2,630,655 / 0 | 2,631,940 (+0.0%) / 1,745 | 2,510,951 (−4.6%) / 7,613 |
+| des_perf_b | 0.50 | 12 | 1,875,095 / 0 | 1,874,140 (−0.1%) / 1,794 | 2,021,945 (+7.8%) / 7,821 |
+| pci_bridge32_b | 0.14 | 3 | 968,905 / 0 | 981,056 (+1.3%) / 405 | 802,597 (−17.2%) / 2,050 |
+| pci_bridge32_a | 0.38 | 4 | 976,752 / 0 | 558,426 (−42.8%) / 675 | 567,580 (−41.9%) / 2,133 |
+
+eGR wire is in µm, with the change against this placer in brackets. Viol counts the instances
+`check_place` flags, leaving out the benchmark's own off-grid macros. ¹ legal only with a
+10× wider search window (below). Full numbers, including overflow, HPWL, f_of, the violation
+types and run times, are in [bench/ispd2015_oss.csv](bench/ispd2015_oss.csv).
+
+- **On wire, this placer is not ahead of the academic placers:**
+  - DREAMPlace has less wire on 10 of the 13 designs (3.6–13.4% less on the designs without
+    fences, 42% less on pci_bridge32_a).
+  - OpenROAD has less wire on 5 designs (7–43% less), is within 1.4% on 5 more, and has
+    37.6% more on matrix_mult_1.
+  - So most of the 2–41% gain over Innovus in the previous table comes from how Innovus's
+    `place_design` treats these benchmarks, not from anything unique to this placer.
+  - pci_bridge32_a is the clearest loss: both academic placers use 42% less wire than this
+    placer, and they do it with little overflow (OpenROAD 1.9% / 2.8%, DREAMPlace 1.8% /
+    2.5%). The spreading to the density limit described above is a real weakness.
+- **On the contest rules, this placer is the only clean one.** It has 0 violations on every
+  design. The academic placers' violations come in four kinds:
+  - *Pin access:* M1 pins left under the metal2 power stripes. OpenROAD has 339–2,872 per
+    design, DREAMPlace 1,779–10,105. Neither tool models the stripes (OpenROAD's
+    `-pdn_aware` checks supply vias only).
+  - *Edge spacing:* DREAMPlace has 1,623–6,721 on the four designs whose LEF has the rule.
+    OpenROAD has none.
+  - *Fences:* both put cells in the wrong fence or outside their own, on every fence design
+    they placed. For OpenROAD this is 16–174 cells, for DREAMPlace 36–285.
+  - *Overlaps or off the placement grid:* OpenROAD has 18–213 on fft_a, fft_b and the fence
+    designs; DREAMPlace has 281 on matrix_mult_b and 2 on fft_a.
+- **Legalization at high utilization:** OpenROAD's legalizer could not finish des_perf_1
+  (91% full; 1,252–1,738 cells left illegal, depending on the setting) or edit_dist_a (1 cell left unplaced). It failed with the default legalizer,
+  with `-use_diamond_legalizer`, and with that plus `-max_displacement {5000 1000}`. On
+  matrix_mult_1 it succeeded only with the wide window, and that placement has 25.6% / 18.0%
+  overflow.
+- **Detailed routing (NanoRoute, as above,
+  [bench/ispd2015_oss_routed.csv](bench/ispd2015_oss_routed.csv)):**
+
+  | Design | Placer: wire / DRC | OpenROAD: wire / DRC | DREAMPlace: wire / DRC | Innovus: wire / DRC |
+  |---|---|---|---|---|
+  | fft_1 | 542,499 / **577** | 534,442 / 2,403 | 518,552 / 8,985 | 731,906 / 103,223 |
+  | fft_a | 1,166,040 / 1,696 | **1,093,619 / 1,576** | 1,122,985 / 5,702 | 1,455,997 / 1,681 |
+
+  - fft_1: the shorter wire of the other two placements does not survive routing cleanly.
+    OpenROAD has 4× as many violations as this placer, and DREAMPlace 16×.
+  - fft_a: OpenROAD's placement is better than this placer's on both counts: 6.2% less
+    routed wire and 7% fewer violations.
+- **Run time on one laptop (i7-9750H):**
+  - this placer: 20–333 s for the whole run, on one thread;
+  - OpenROAD: 21–648 s for global plus detailed placement, on 6 threads;
+  - DREAMPlace: 10–200 s for the whole run, on 6 threads (CPU build; its GPU path was not
+    used).
+
+To reproduce (Docker; the benchmark directory as in `scripts/ispd_place.sh`):
+
+```
+scripts/oss/run_or.sh <bench> or_out 6                       # OpenROAD, Suite A
+DPL_OPTS=-use_diamond_legalizer scripts/oss/run_or.sh <bench> or_out2 6 mgc_des_perf_1
+docker build -t dreamplace-cpu:4adf954 -f scripts/oss/Dockerfile.dreamplace scripts/oss
+scripts/oss/run_dp.sh <bench> dp_out 6                       # DREAMPlace, Suite A
+python3 scripts/oss/comp_only.py or_out/mgc_fft_1.def fft_1_or.def   # then PL_MODE=eval
+```
 
 ### Superblue
 
@@ -779,8 +875,11 @@ and `scripts/sdf_wire_fit.py`.
   overflow. Cell inflation narrows the gap on superblue16_a only; nothing
   here keeps cells out of the channels between pin-heavy macros.
 - **Fence regions:** spread to the density limit even when the area outside the
-  fences is already over it, which costs wire (pci_bridge32_a). No GPU path for
-  fences or inflation.
+  fences is already over it, which costs wire (pci_bridge32_a). OpenROAD and DREAMPlace
+  both place that design with 42% less wire. No GPU path for fences or inflation.
+- **Wirelength against academic placers:** DREAMPlace finds less wire on 10 of the
+  13 ISPD 2015 Suite A designs. This placer's gain over Innovus is not a gain over the
+  state of the art; its advantage is legal, rule-clean placements.
 - **Congestion-driven spreading:** reduces overflow on one of the three
   designs tried (superblue16_a), raises it on the other two.
 - **Pin access:** only the stripe rules above (and the 0.2 µm margin on ISPD),

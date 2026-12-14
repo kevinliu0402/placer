@@ -1,0 +1,12 @@
+# Detailed routing (NanoRoute route_design, scripts/ispd_judge.tcl PL_ROUTE=1) of the placements in
+# ispd2015_oss.csv and ispd2015_innovus.csv on fft_1 and fft_a. wire = routed wirelength (um); drc = NanoRoute's
+# final violation count; route_min = NanoRoute run time on a shared cluster host (load varied, 8 threads).
+design,placer,wire_um,vias,drc,route_min
+fft_1,placer,542499,195308,577,81
+fft_1,openroad,534442,193698,2403,48
+fft_1,dreamplace,518552,192146,8985,7
+fft_1,innovus,731906,213935,103223,28
+fft_a,placer,1166040,216109,1696,142
+fft_a,openroad,1093619,197091,1576,32
+fft_a,dreamplace,1122985,210231,5702,49
+fft_a,innovus,1455997,239162,1681,338
