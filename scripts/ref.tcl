@@ -11,6 +11,11 @@
 # optimization (opt_design -post_cts, then -hold). PL_HOLD2=1 adds a second
 # hold pass that may overlap cells; PL_HOLD_ECO=1 then adds a hold buffer in
 # front of each SI pin still failing (needs PL_HOLD2).
+# PL_SAIF=<file> PL_SAIF_SCOPE=<tb/dut> (any mode): after the early global route,
+# report power with that switching activity and the extracted wire RC
+# (<out>/power_place.rpt; PL_POWER lines give the totals). PL_SAIF2=<file> also
+# reports with a second activity file (power_place2.rpt), e.g. a held-out
+# workload. With PL_CTS=1, power is reported again after CTS.
 source ../../input/project_setup.tcl
 source ../../code/tcl/adam_flow_procs.tcl
 set_asap7_units
@@ -70,6 +75,25 @@ time_design -pre_cts -report_prefix pl -report_dir $out/timing
 write_parasitics -spef_file $out/pl.spef
 report_timing -max_paths 5 > $out/worst_paths.rpt
 write_sdf -view av_normal_max $out/pl.sdf
+
+proc pl_power {out tag} {
+  report_power -out_file $out/power_$tag.rpt
+  set f [open $out/power_$tag.rpt]
+  foreach line [split [read $f] "\n"] {
+    if {[regexp {^Total (Internal|Switching|Leakage) Power:\s+(\S+)} $line -> kind v]} {
+      puts "PL_POWER $tag $kind $v"
+    }
+  }
+  close $f
+}
+if {[info exists env(PL_SAIF)]} {
+  if {[info exists env(PL_SAIF2)]} {
+    read_activity_file -format SAIF -scope $env(PL_SAIF_SCOPE) $env(PL_SAIF2)
+    pl_power $out place2
+  }
+  read_activity_file -format SAIF -scope $env(PL_SAIF_SCOPE) $env(PL_SAIF)
+  pl_power $out place
+}
 
 proc pl_hold {out tag} {
   # worst early slack per endpoint, scan inputs vs data inputs
@@ -153,5 +177,6 @@ if {[info exists env(PL_CTS)] && $mode == "eval"} {
   }
   time_design -post_cts -report_prefix holdfix -report_dir $out/timing_holdfix
   report_skew_groups -out_file $out/skew_groups.rpt
+  if {[info exists env(PL_SAIF)]} { pl_power $out cts }
 }
 exit

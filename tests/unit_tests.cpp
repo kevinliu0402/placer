@@ -17,6 +17,7 @@
 #include "db.h"
 #include "gp.h"
 #include "legal.h"
+#include "power.h"
 #include "scan.h"
 #include "lefdef.h"
 
@@ -116,6 +117,89 @@ static std::string make_def(int n) {
   return o.str();
 }
 
+
+// Power-driven placement: SAIF reader, clock nets, activity weights.
+static void power_tests() {
+  const char* saif = R"(/* VCS style header */
+(SAIFILE
+(SAIFVERSION "2.0") (DIRECTION "backward") (DESIGN ) (DIVIDER / )
+(TIMESCALE 10 ps) (DURATION 100000)
+(INSTANCE tb
+  (INSTANCE dut
+    (NET
+      (n0 (T0 1) (T1 2) (TX 0) (TC 100) (IG 0))
+      (n1 (TC 300))
+      (n2 (T0 5) (TC 0))
+      (n3 (TC 200))
+    )
+    (INSTANCE sub (NET (x\[1\] (TC 7))))
+  )
+  (NET (n4 (TC 9999)))
+))
+)";
+  run("SAIF: toggle counts under the scope, time scale, escapes", [&] {
+    Activity a = read_saif(saif, "tb.dut", "t.saif");
+    CHECK_NEAR(a.duration, 1000);  // 100000 x 10 ps
+    CHECK(a.toggles.size() == 5);
+    CHECK_NEAR(a.rate("n1"), 0.3);
+    CHECK_NEAR(a.rate("n2"), 0);
+    CHECK_NEAR(a.rate("sub/x[1]"), 0.007);
+    CHECK(a.rate("n4") < 0);  // outside the scope
+    Activity b = read_saif(saif, "", "t.saif");  // first instance with nets: tb/dut
+    CHECK(b.toggles.size() == 5 && b.toggles.count("n0") == 1);
+    Activity c = read_saif(saif, "tb", "t.saif");
+    CHECK(c.toggles.count("n4") == 1 && c.toggles.count("dut/n3") == 1);
+    bool threw = false;
+    try {
+      read_saif("(SAIFILE (DURATION 10) (INSTANCE tb (NET (a (TC 1)))))", "tb/none", "t.saif");
+    } catch (const std::exception&) {
+      threw = true;
+    }
+    CHECK(threw);
+  });
+  run("power weights: blend of 1 and toggle rate, cap, clock nets left at 1", [&] {
+    Lef lef;
+    lef.read_text(kLef, "t.lef");
+    Def def = read_def(make_def(4), "t.def");  // nets n0..n4
+    Db db = build_db(lef, def);
+    Activity a = read_saif(saif, "tb/dut", "t.saif");
+    PowerWeights pw = set_power_weights(db, lef, def, a, 0.5, 4.0);
+    CHECK(pw.matched == 4 && pw.missing == 1 && pw.clock == 0);
+    CHECK_NEAR(pw.mean_rate, 0.15);
+    std::map<std::string, double> w;
+    for (const Net& n : db.nets) w[n.name] = n.weight;
+    CHECK_NEAR(w["n0"], 0.5 + 0.5 * 0.1 / 0.15);
+    CHECK_NEAR(w["n1"], 1.5);
+    CHECK_NEAR(w["n2"], 0.5);
+    CHECK_NEAR(w["n4"], 1);  // no activity: unchanged
+    double sw = 0;
+    for (size_t n = 0; n < db.nets.size(); ++n) sw += pw.rate[n] * db.net_hpwl(int(n));
+    CHECK_NEAR(switched_wirelength(db, pw.rate), sw / 1000.0);
+    Db db2 = build_db(lef, def);
+    set_power_weights(db2, lef, def, a, 1.0, 1.5);
+    for (const Net& n : db2.nets)
+      if (n.name == "n1") CHECK_NEAR(n.weight, 1.5);  // 2.0 capped
+    // A pins as clock pins: every net that reaches an A pin is a clock net
+    std::string text = kLef;
+    size_t at = text.find("USE SIGNAL");
+    text.replace(at, 10, "USE CLOCK");
+    Lef lc;
+    lc.read_text(text, "tc.lef");
+    CHECK(lc.macros.at("INV").pins[0].clock && !lc.macros.at("INV").pins[1].clock);
+    Db db3 = build_db(lc, def);
+    std::vector<bool> clk = clock_nets(db3, lc, def);
+    int nclk = 0;
+    for (size_t n = 0; n < db3.nets.size(); ++n) nclk += clk[n];
+    CHECK(nclk == 4);
+    bool threw = false;  // the only non-clock net, n4, has no activity
+    try {
+      set_power_weights(db3, lc, def, a, 0.5, 4.0);
+    } catch (const std::exception&) {
+      threw = true;
+    }
+    CHECK(threw);
+  });
+}
 
 // ISPD 2015 style inputs: technology LEF with routing layers and an edge
 // spacing table, cells with edge types, a fixed block with OBS.
@@ -475,6 +559,7 @@ static void ispd_tests() {
 
 int main() {
   ispd_tests();
+  power_tests();
   Lef lef;
   lef.read_text(kLef, "t.lef");
 

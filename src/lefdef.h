@@ -29,6 +29,7 @@ struct MacroPin {
     Rect r;
   };
   std::vector<Shape> shapes;  // every shape of the first port, with its layer
+  bool clock = false;          // USE CLOCK
 };
 
 struct Macro {

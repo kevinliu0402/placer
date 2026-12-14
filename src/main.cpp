@@ -11,6 +11,9 @@
 //          [-route_derate F]          share of routing tracks counted as supply (default 1)
 //          [-inflate]                 routability: inflate cells in congested bins during global placement
 //          [-fof]                     report the ISPD 2015 density penalty f_of (limit = -density)
+//          power-driven: [-saif act.saif [-saif_scope tb/dut]] reports the switched wirelength
+//          (sum of toggle rate x HPWL); -power also weights each net by its toggle rate
+//          [-power_beta B (0..1, default 0.5)] [-power_wmax W (default 4)]
 //          timing-driven (uses sta-engine):
 //          [-lib a.lib ...] [-verilog net.v -top top -sdc c.sdc] [-td] [-cap_per_um fF] [-rc_k K]
 //   placer -lef ... -def floorplan.def -eval placed.def [timing options]
@@ -33,6 +36,7 @@
 #include "scan.h"
 #include "legal.h"
 #include "lefdef.h"
+#include "power.h"
 #include "timing.h"
 #include "util.h"  // sta-engine: read_file (.gz aware)
 
@@ -47,6 +51,7 @@ void usage() {
                "               [-scan_reorder|-scan_within] [-scandef_out F] [-scan_eco F.tcl]]\n"
                "              [-preroute_obs LAYER]... [-pin_obs LAYER]... [-pin_obs_margin UM] [-route_supply S]\n"
                "              [-pin_repair_local] [-route_layers LO HI] [-route_derate F] [-inflate] [-fof]\n"
+               "              [-saif act.saif [-saif_scope tb/dut] [-power [-power_beta B] [-power_wmax W]]]\n"
                "              [-lib <lib>... -verilog <net.v> -top <module> -sdc <file.sdc>] [-td] [-cap_per_um C] [-rc_k K (0 = no wire RC)] [-r_per_um R (0 = lumped load)]\n"
                "       placer -lef <cells.lef>... -def <floorplan.def> -eval <placed.def> [-dump_nets nets.tsv] [-path] [timing options]\n";
 }
@@ -69,6 +74,9 @@ int main(int argc, char** argv) {
   bool inflate = false, fof = false, pin_local = false;
   std::string scandef_in, scandef_out, scan_eco, scan_enable = "scan_en";
   bool scan_reorder = false, scan_within = false, scan_keep = false;
+  std::string saif, saif_scope;
+  bool power = false;
+  double power_beta = 0.5, power_wmax = 4.0;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto val = [&]() -> std::string {
@@ -120,6 +128,11 @@ int main(int argc, char** argv) {
     else if (a == "-scan_keep") scan_keep = true;
     else if (a == "-scandef_out") scandef_out = val();
     else if (a == "-scan_eco") scan_eco = val();
+    else if (a == "-saif") saif = val();
+    else if (a == "-saif_scope") saif_scope = val();
+    else if (a == "-power") power = true;
+    else if (a == "-power_beta") power_beta = std::stod(val());
+    else if (a == "-power_wmax") power_wmax = std::stod(val());
     else {
       usage();
       return 2;
@@ -130,6 +143,10 @@ int main(int argc, char** argv) {
     return 2;
   }
   bool timing = !verilog.empty();
+  if (power && saif.empty()) {
+    std::cerr << "-power needs -saif\n";
+    return 2;
+  }
   if (td && !timing) {
     std::cerr << "-td needs -lib, -verilog, -top and -sdc\n";
     return 2;
@@ -154,6 +171,29 @@ int main(int argc, char** argv) {
     std::printf("design %s: %zu movable cells, %zu nets, %zu pins, %zu rows, core %.1f x %.1f um\n",
                 def.design.c_str(), db.movable.size(), db.nets.size(), db.pins.size(), db.rows.size(),
                 db.core.w() / double(db.dbu), db.core.h() / double(db.dbu));
+
+    // switching activity: net toggle rates, and (with -power) net weights
+    std::vector<double> rate;
+    if (!saif.empty()) {
+      Activity act = read_saif(sta::read_file(saif), saif_scope, saif);
+      PowerWeights pw;
+      if (power) {
+        pw = set_power_weights(db, lef, def, act, power_beta, power_wmax);
+      } else {
+        Db probe = db;  // rates only, weights unchanged
+        pw = set_power_weights(probe, lef, def, act, 0, 1);
+      }
+      rate = pw.rate;
+      std::printf("activity %s: %.0f ns, %d nets matched, %d without activity, %d clock nets; mean %.4f toggles/ns",
+                  saif.c_str(), act.duration, pw.matched, pw.missing, pw.clock, pw.mean_rate);
+      if (power) std::printf("; power weights beta %.2f, max %.2f", power_beta, pw.max_weight);
+      std::printf("\n");
+    }
+    auto report_switched = [&]() {
+      if (!rate.empty())
+        std::printf("switched wirelength (toggle rate x HPWL, no clock nets): %.6g toggles/ns*um\n",
+                    switched_wirelength(db, rate));
+    };
 
     std::unique_ptr<TimingModel> tm;
     if (timing) {
@@ -227,6 +267,7 @@ int main(int argc, char** argv) {
       std::printf("eval %s: %zu cells not placed in it, hpwl %.6g um, legal: %s\n", eval.c_str(), missing,
                   db.hpwl() / double(db.dbu), bad.empty() ? "yes" : bad.c_str());
       report_congestion();
+      report_switched();
       if (tm) {
         TimingSummary s = tm->analyze(db);
         std::printf("timing (sta-engine, estimated wire caps): setup WNS %.1f ps, TNS %.1f ps, %d violating\n", s.wns,
@@ -294,6 +335,7 @@ int main(int argc, char** argv) {
     if (!bad.empty()) throw std::runtime_error("placement is not legal: " + bad);
     std::printf("legal: yes\n");
     report_congestion();
+    report_switched();
     if (tm) {
       TimingSummary s = tm->analyze(db);
       std::printf("timing (sta-engine, estimated wire caps): setup WNS %.1f ps, TNS %.1f ps, %d violating\n", s.wns,

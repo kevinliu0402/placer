@@ -30,5 +30,9 @@ the placer. It computes C = A × B for A (8 × K) and B (K × 8), with signed
 iverilog -g2012 -o sim tb/tb_systolic_mac.sv rtl/systolic_mac.v rtl/mac_pe.v && vvp sim
 ```
 
+For power analysis, VCS can run the testbench on the netlist at 1 GHz and
+write the DUT's toggle counts: `+define+GATE +define+SAIF=\"act.saif\"
++define+HALF_PERIOD=0.5`.
+
 Synthesized with Genus in ASAP7 at 1 GHz: 28,965 cells to place, timing met in
 synthesis. Placement results are in the top-level README ("More designs").

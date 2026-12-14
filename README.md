@@ -118,6 +118,80 @@ The Genus SDCs were read with `group_path`, `set_clock_gating_check` and
 they do not change timing after placement. The flops behind the FIR's clock
 gate are timed: the placer's worst FIR path ends at one of them.
 
+### Power-driven placement
+
+A net's switching power is ½ · C · V² · (toggles per second), and placement
+changes only the wire part of C, which grows with the net's length. So the
+switching power of the wires is proportional to the sum over nets of
+toggle rate × length. With `-saif act.saif -power`, the placer reads each net's
+toggle count from a SAIF file and weights the net in the wirelength objective:
+
+    w = (1 − β) + β · rate / mean_rate     (capped at 4; -power_beta β, default 0.5)
+
+β = 0 is plain wirelength and β = 1 is wire switching power alone. The blend
+keeps quiet nets (resets, high accumulator bits) from stretching. Clock nets
+(nets that reach a LEF pin with `USE CLOCK`) keep weight 1, because clock tree
+synthesis replaces them.
+
+The activity came from gate-level simulation. VCS ran each design's
+self-checking testbench on the synthesized netlist at 1 GHz, zero delay, and
+wrote the toggle counts as SAIF:
+
+- **systolic_mac:** random 8-bit operands, 200 tiles (13,248 checks pass).
+  Activity is even: half the nets toggle on 11–16% of cycles.
+- **fir_core:** the course testbench (coefficient load, impulse, step,
+  100 random samples). Activity is skewed: the mean is 3.7% of cycles.
+
+Innovus read the same SAIF for every placement (100% of nets annotated),
+after early global routing and RC extraction. Net switching power in mW
+(`report_power`, slow corner; [bench/power_innovus.csv](bench/power_innovus.csv)):
+
+| Design, utilization | Innovus wl | Placer wl | **Placer, β = 0.5** | Placer, β = 0.75 |
+|---|---:|---:|---:|---:|
+| systolic_mac, 30% | 1.203 | 1.181 | **1.169 (−1.0%)** | 1.163 (−1.5%) |
+| systolic_mac, 60% | 1.198 | 1.172 | **1.153 (−1.6%)** | 1.143 (−2.5%) |
+| fir_core, 30% | 0.0943 | 0.0942 | **0.0872 (−7.4%)** | 0.0859 (−8.8%) |
+| fir_core, 60% | 0.0944 | 0.0927 | **0.0867 (−6.5%)** | 0.0856 (−7.6%) |
+
+Percentages are against the placer's wirelength mode (β = 0).
+
+- **Held-out activity:** the systolic placements were also judged with the
+  activity of a different random seed. The reductions are the same (−1.0%,
+  −1.6%; −1.5%, −2.4%), so the weights did not fit one simulation run.
+- **Wire and timing at β = 0.5:** eGR wire changes by +0.3% and −1.1% on the
+  systolic array and by +1.8% and +3.4% on the FIR. WNS is better in all four
+  cases (by 33–262 ps). TNS is better on the FIR, and 3% and 45% worse on the
+  systolic array.
+- **β = 0.75** saves more, at up to 9.5% more wire (FIR, 60%). **β = 1** on the
+  systolic array (30%) saves 1.9% but routes with 15% more wire.
+- **With timing-driven mode** (`-td -power`): net switching power is 0.5–1.1%
+  lower on the systolic array and 6.4–6.5% lower on the FIR than `-td` alone.
+  WNS stays within 50 ps of `-td`.
+- **Small share of the total:** the placer's own estimate (sum of toggle rate ×
+  HPWL) drops 5–7% on the systolic array and 28–29% on the FIR. Innovus's net
+  switching power drops a fifth to a quarter as much. That implies most of
+  the switched capacitance is cell pins, which placement does not change. Before CTS, total power
+  (with flop internal power) drops 0.2–0.4%.
+
+**After clock tree synthesis it is mixed.** Each placement went on through
+`ccopt_design` and post-CTS setup and hold optimization:
+
+| Design, utilization | Innovus wl: total / clock tree | Placer wl | Placer, β = 0.5 |
+|---|---:|---:|---:|
+| systolic_mac, 30% | 10.18 / 4.10 | 10.56 / 4.41 | 10.46 / 4.32 (−1.0%) |
+| systolic_mac, 60% | 10.04 / 3.99 | 10.77 / 4.41 | 11.06 / 4.72 (+2.7%) |
+| fir_core, 30% | 4.18 / 1.92 | 4.39 / 2.07 | 4.20 / 1.93 (−4.2%) |
+| fir_core, 60% | 4.09 / 1.84 | 4.32 / 2.05 | 4.41 / 2.11 (+2.0%) |
+
+- **The clock tree is 40–50% of the power after CTS,** and its power moves by
+  up to 7% between placements. That swamps the 1–7% saved on the signal
+  nets.
+- **Innovus's placement gets the cheapest clock tree in every case** (0.5–15%
+  less clock power than this placer's two placements), and the lowest total.
+- **This placer has no clock-tree model.** The rectilinear spanning tree over the
+  flops does not explain the difference: on the FIR this placer's flops span
+  about 13% less than Innovus's, yet their clock tree costs more.
+
 ## ISPD 2015 benchmarks
 
 The [ISPD 2015 detailed-routing-driven placement contest](http://www.ispd.cc/contests/15/web/benchmarks/ispd_2015_contest_benchmark.tgz)
@@ -663,6 +737,11 @@ its iterations.
 fixes blocked pins by re-placing row neighbours first.
 `-preroute_obs LAYER` treats them as placement blockages.
 
+`-saif F` reads switching activity (SAIF; `-saif_scope tb/dut` picks the
+instance, default the first with nets) and reports the switched wirelength
+(toggle rate × HPWL). `-power` weights the nets by toggle rate during
+placement (`-power_beta B`, `-power_wmax W`); see *Power-driven placement*.
+
 `-route_layers LO HI` reports routing demand against track supply on metal
 LO–HI (`-route_derate F`: share of the tracks counted). `-inflate` turns on cell
 inflation from that map during global placement. `-fof` reports the ISPD 2015
@@ -684,6 +763,9 @@ in this repository. `scripts/ref.tcl` is the Innovus script:
 - `PL_MODE=wl` or `PL_MODE=td` runs Innovus placement;
 - `PL_MODE=eval PL_DEF=placed.def` judges a placement. It writes check_place,
   congestion, eGR wirelength, timing, SPEF and SDF.
+- `PL_SAIF=act.saif PL_SAIF_SCOPE=tb/dut` adds a power report with that
+  activity (`PL_SAIF2` a second one); `PL_CTS=1` also builds the clock tree,
+  runs the post-CTS optimization and reports power again.
 
 The fitting scripts used are `scripts/spef_fit.py`, `scripts/spef_elmore.py`
 and `scripts/sdf_wire_fit.py`.
@@ -705,5 +787,8 @@ and `scripts/sdf_wire_fit.py`.
   fitted to Innovus's violations. No routing-track analysis.
 - **Timing:** single corner, ideal clocks, no buffering or sizing. Placement
   does not change the netlist.
+- **Power:** only signal-net wire is optimized, from one testbench's
+  activity per design. After CTS the clock tree dominates, and Innovus's
+  placements get cheaper clock trees; this placer does not model them.
 - **Threads:** the CPU path is single-threaded. With `-gpu`, only the Nesterov
   loop runs on the GPU.

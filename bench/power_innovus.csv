@@ -1,0 +1,34 @@
+# Power-driven placement (README "Power-driven placement"): systolic_mac and fir_core, course flow
+# (Genus + Innovus 21.16, ASAP7, 1 GHz). Switching activity: VCS zero-delay gate-level simulation of each
+# design's testbench at 1 GHz, written as SAIF (systolic: seed 1, 200 random tiles; seed2 column: seed 2).
+# Placer: -density 0.9 -bins 128 -pin_obs M3, plus -saif -power -power_beta <beta>; td = -td.
+# Judge: scripts/ref.tcl eval: check_place, early global route, time_design -pre_cts, then report_power with
+# the SAIF (slow corner, 0.63 V). Power in mW. post_cts_*: after ccopt_design and opt_design -post_cts
+# (setup, then hold), same SAIF; clock = the clock tree's buffers and nets.
+design,utilization,placement,beta,egr_wire_um,wns_ps,tns_ns,check_place_violations,net_switching_mW,net_switching_mW_seed2,total_mW,post_cts_total_mW,post_cts_clock_mW
+systolic,0.30,Innovus wl,,357046,-537,-79.412,0,1.2026,1.2816,5.5508,10.181,4.1
+systolic,0.30,placer wl,0,329541,-709,-76.891,0,1.1811,1.2587,5.5266,10.560,4.409
+systolic,0.30,placer wl + power,0.25,327141,-568,-85.197,0,1.1722,1.2494,5.5175,,
+systolic,0.30,placer wl + power,0.5,330447,-447,-111.685,0,1.1687,1.2457,5.5144,10.455,4.318
+systolic,0.30,placer wl + power,0.75,335520,-348,-137.817,0,1.1630,1.2397,5.5101,,
+systolic,0.30,placer wl + power,1,378986,-367,-103.766,0,1.1581,1.2345,5.5022,,
+systolic,0.30,placer td,0,384880,-294,-90.686,0,1.2380,1.3197,5.5848,,
+systolic,0.30,placer td + power,0.5,389954,-245,-125.275,0,1.2320,1.3135,5.5780,,
+systolic,0.60,Innovus wl,,345009,-593,-77.916,0,1.1976,1.2765,5.5451,10.039,3.993
+systolic,0.60,placer wl,0,315530,-556,-103.605,0,1.1721,1.2493,5.5199,10.769,4.41
+systolic,0.60,placer wl + power,0.5,311907,-373,-106.880,0,1.1533,1.2295,5.5004,11.057,4.716
+systolic,0.60,placer wl + power,0.75,312014,-338,-94.421,0,1.1433,1.2190,5.4888,,
+systolic,0.60,placer td,0,379632,-240,-91.842,0,1.2375,1.3194,5.5847,,
+systolic,0.60,placer td + power,0.5,373639,-252,-84.515,0,1.2237,1.3047,5.5706,,
+fir,0.30,Innovus wl,,117451,-309,-23.382,0,0.0943,,2.1728,4.175,1.922
+fir,0.30,placer wl,0,114680,-251,-53.914,0,0.0942,,2.1727,4.388,2.066
+fir,0.30,placer wl + power,0.5,116741,-218,-44.244,0,0.0872,,2.1655,4.205,1.932
+fir,0.30,placer wl + power,0.75,120584,-223,-16.238,0,0.0859,,2.1641,,
+fir,0.30,placer td,0,122521,-125,-20.376,0,0.0946,,2.1732,,
+fir,0.30,placer td + power,0.5,128929,-130,-34.437,0,0.0886,,2.1669,,
+fir,0.60,Innovus wl,,115776,-308,-54.989,0,0.0944,,2.1729,4.094,1.837
+fir,0.60,placer wl,0,111025,-318,-90.162,0,0.0927,,2.1711,4.324,2.049
+fir,0.60,placer wl + power,0.5,114805,-239,-40.964,0,0.0867,,2.1649,4.410,2.111
+fir,0.60,placer wl + power,0.75,121573,-203,-24.348,0,0.0856,,2.1638,,
+fir,0.60,placer td,0,119404,-142,-44.600,0,0.0935,,2.1717,,
+fir,0.60,placer td + power,0.5,125163,-138,-45.675,0,0.0874,,2.1656,,

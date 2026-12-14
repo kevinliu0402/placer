@@ -3,6 +3,8 @@
 //   iverilog -g2012 -o sim tb/tb_systolic_mac.sv rtl/systolic_mac.v rtl/mac_pe.v && vvp sim
 // +TILES=<n> sets the number of random tiles (default 200), +SEED=<s> the seed.
 // Define GATE to run on a synthesized netlist (default parameters only).
+// Define SAIF="file" (VCS, with GATE) to write the DUT's net toggle counts for
+// power analysis; HALF_PERIOD sets the clock half period in ns (default 5).
 `timescale 1ns/1ps
 
 module tb_systolic_mac;
@@ -21,7 +23,10 @@ module tb_systolic_mac;
         .clk(clk), .rst_n(rst_n), .clear(clear), .in_valid(in_valid),
         .a_col(a_col), .b_row(b_row), .rd_addr(rd_addr), .rd_data(rd_data));
 
-    always #5 clk = ~clk;
+`ifndef HALF_PERIOD
+`define HALF_PERIOD 5
+`endif
+    always #(`HALF_PERIOD) clk = ~clk;
 
     integer A [0:N-1][0:KMAX-1];
     integer B [0:KMAX-1][0:N-1];
@@ -88,6 +93,11 @@ module tb_systolic_mac;
         if (!$value$plusargs("SEED=%d", seed)) seed = 1;
         if (!$value$plusargs("TILES=%d", tiles)) tiles = 200;
         seed0 = seed;
+`ifdef SAIF
+        $set_gate_level_monitoring("on");
+        $set_toggle_region(dut);
+        $toggle_start;
+`endif
         repeat (3) @(negedge clk);
         rst_n = 1;
         // corner tiles: extremes, mixed signs, zeros, K = 1 and K = KMAX
@@ -108,6 +118,10 @@ module tb_systolic_mac;
         run_tile(33, 0, 0, 0);
         $display("%s: %0d checks, %0d mismatches (%0d random tiles, seed %0d)",
                  errors ? "FAIL" : "PASS", checks, errors, tiles, seed0);
+`ifdef SAIF
+        $toggle_stop;
+        $toggle_report(`SAIF, 1.0e-9, "tb_systolic_mac.dut");
+`endif
         $finish;
     end
 endmodule

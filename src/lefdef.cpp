@@ -222,6 +222,7 @@ void Lef::read_text(const std::string& text, const std::string& file) {
           if (x == "USE") {
             const std::string& u = c.next();
             power = u == "POWER" || u == "GROUND";
+            p.clock = u == "CLOCK";
           } else if (x == "PORT") {
             ++ports;
           } else if (x == "LAYER" && ports == 1) {
