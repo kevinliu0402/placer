@@ -298,6 +298,26 @@ static void ispd_tests() {
     CHECK(def.route_blockages.size() == 1 && def.route_blockages[0].layer == "metal3");
   });
 
+  run("DEF: special-net RECT and POLYGON shapes (Innovus output)", [&] {
+    std::string text = make_ispd_def();
+    const std::string from = "- VDD ( * VDD ) + ROUTED metal2 580";
+    const size_t at = text.find(from);
+    CHECK(at != std::string::npos);
+    text.replace(at, from.size(),
+                 "- VDD ( * VDD ) + ROUTED + RECT metal5 ( 1000 2000 ) ( 1900 2045 )\n"
+                 "  NEW + SHAPE STRIPE + POLYGON metal4 ( 0 0 ) ( 300 0 ) ( 300 * ) ( 0 500 )\n"
+                 "  NEW metal2 580");
+    Def d = read_def(text, "t15r.def");
+    CHECK(d.special_wires.size() == 3);
+    if (d.special_wires.size() == 3) {
+      CHECK(d.special_wires[0].layer == "metal5" && d.special_wires[0].r.xl == 1000 &&
+            d.special_wires[0].r.yh == 2045);
+      CHECK(d.special_wires[1].layer == "metal4" && d.special_wires[1].r.xh == 300 &&
+            d.special_wires[1].r.yh == 500);
+      CHECK(d.special_wires[2].layer == "metal2" && d.special_wires[2].r.xl == 15000 - 290);
+    }
+  });
+
   run("db: fence cells and segments, edge pads, routing layers and obstructions", [&] {
     Db db = build_db(lef, def);
     int in = 0;

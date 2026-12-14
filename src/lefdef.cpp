@@ -497,6 +497,34 @@ Def read_def(const std::string& text, const std::string& file) {
           if (x == "SHIELD") c.next();  // shield net name
           SpecialWire sw;
           sw.net = net;
+          // "ROUTED + RECT layer ( x y ) ( x y )" (DEF 5.8, written by Innovus),
+          // possibly after "+ SHAPE s" / "+ MASK n"; POLYGON is kept as its box
+          bool shape_done = false;
+          while (c.peek() == "+") {
+            c.next();
+            const std::string k = c.next();
+            if (k == "RECT" || k == "POLYGON") {
+              sw.layer = c.next();
+              double xl = 1e300, yl = 1e300, xh = -1e300, yh = -1e300, px = 0, py = 0;
+              while (c.peek() == "(") {
+                c.next();
+                std::string a = c.next(), b = c.next();
+                double x1 = a == "*" ? px : num(a, file), y1 = b == "*" ? py : num(b, file);
+                while (c.peek() != ")") c.next();
+                c.next();
+                xl = std::min(xl, x1), yl = std::min(yl, y1), xh = std::max(xh, x1), yh = std::max(yh, y1);
+                px = x1, py = y1;
+              }
+              if (xh >= xl && yh >= yl) {
+                sw.r = {xl, yl, xh, yh};
+                d.special_wires.push_back(sw);
+              }
+              shape_done = true;
+              break;
+            }
+            if (c.peek() != "(" && c.peek() != ";" && c.peek() != "+" && c.peek() != "NEW") c.next();
+          }
+          if (shape_done) continue;
           sw.layer = c.next();
           double width = c.number();
           while (c.peek() == "+") {  // + SHAPE STRIPE, + MASK n, + STYLE n

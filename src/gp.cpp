@@ -819,7 +819,9 @@ GpResult global_place(Db& db, const GpOptions& opt) {
     }
     std::vector<double> sc(nf, 1.0);
     for (size_t f = 0; f < nf; ++f) {
-      double budget = opt.inflate_budget * std::max(0.0, fields[f].target * fields[f].free - fmov[f]);
+      // inflated cells may fill at most inflate_budget of the field's target
+      // capacity: spreading needs slack (superblue16_a starts at 87% of it)
+      double budget = std::max(0.0, opt.inflate_budget * fields[f].target * fields[f].free - fmov[f]);
       if (extra[f] > budget) sc[f] = extra[f] > 0 ? budget / extra[f] : 0;
     }
     std::vector<double> area(nf, 0.0);
@@ -912,15 +914,37 @@ GpResult global_place(Db& db, const GpOptions& opt) {
       }
       ++next_cp;
     }
+    bool inflated = false;
     while (next_inf < infl.size() && tau < infl[next_inf]) {
       inflate_round(tau);
       ++next_inf;
+      inflated = true;
+    }
+    if (inflated) {
+      // the objective changed: restart Nesterov (momentum, step length) and
+      // the guards below, which compare against the old cell sizes
       tau = overflow_of(ux_, uy_);
+      set_gamma(tau);
+      vx = ux_, vy = uy_;
+      grad(vx, vy, gvx, gvy);
+      for (size_t i = 0; i < N; ++i) {
+        pvx[i] = vx[i] - 0.044 * g.bw * (gvx[i] > 0 ? 1 : -1) * (gvx[i] != 0);
+        pvy[i] = vy[i] - 0.044 * g.bh * (gvy[i] > 0 ? 1 : -1) * (gvy[i] != 0);
+      }
+      clamp_all(pvx, pvy);
+      grad(pvx, pvy, gpx, gpy);
+      alpha = step_est(vx, vy, pvx, pvy, gvx, gvy, gpx, gpy);
+      if (!(alpha > 0)) alpha = 0.01 * g.bw;
+      ak = 1.0;
+      hp_prev = hpwl_of(ux_, uy_);
+      snap_tau = 1e300;
+      stall_best = 1e300;
+      stall_it = it;
     }
     if (tau < opt.stop_overflow) break;
     // divergence (seen on superblue16_a: the step blows up after the
     // overflow reaches 0.13): roll back to the best late snapshot and stop
-    if (tau < 0.3 && next_inf >= infl.size()) {
+    if (tau < 0.3) {
       if (tau < snap_tau) {
         snap_tau = tau;
         snap_hp = hp;
@@ -940,7 +964,7 @@ GpResult global_place(Db& db, const GpOptions& opt) {
     // stall: late in the run (overflow below 0.2), no 1% gain in 200
     // iterations; going on only stretches the wires (e.g. cells trapped
     // inside ring-shaped fence regions)
-    if (tau < 0.2 && next_inf >= infl.size()) {
+    if (tau < 0.2) {
       if (tau < 0.99 * stall_best) stall_best = tau, stall_it = it;
       if (it - stall_it >= 200) {
         if (opt.verbose) std::printf("  overflow stalled at %.3f, stopping\n", tau);

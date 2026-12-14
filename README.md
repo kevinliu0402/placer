@@ -218,7 +218,7 @@ routing on metal2–7:
 
 - **Less wire, much more congestion.** The placer's overflow is 1.3–5× higher
   and its hotspot score 5–14× higher. Wirelength alone does not make these
-  placements better; congestion-driven spreading would be the next step.
+  placements better (see *Where the congestion comes from* below).
 - **check_place:** both tools have the same 206 / 104 overlaps, all between
   the benchmark's fixed macros. The placer has one cell with a blocked pin on
   superblue11_a, Innovus none.
@@ -229,6 +229,47 @@ routing on metal2–7:
     46k–64k cells move, for under 0.3% HPWL.
 - **Run time:** 1,297 / 1,617 s for the placer (three designs at once on the
   laptop), vs 6,692 / 7,882 s for Innovus.
+
+**Where the congestion comes from (superblue16_a).** The placer's placement
+does not use more wire in the congested direction: Innovus's eGR reports
+15.5M µm of vertical net length for it vs 17.4M for Innovus. The demand is in
+the wrong places:
+
+- Most of the hotspot score (2,100–2,200 of it in every run) is one 140 µm
+  channel between two pairs of tall macros, each with about 1,000 pins (on
+  metal5, over the macro). The placer packs the cells those pins connect to
+  into the channel at 48% density; Innovus leaves it at 13%. Innovus reports
+  no hotspot there.
+- In the second hotspot both placements are 50% full, but the placer's
+  horizontal RUDY demand there is 63% higher (17.3 vs 10.6 µm/µm²).
+- The macros cover 47% of the core and block only metal1, so the usable area
+  is already 48% full against a 55% limit: there is little room to spread.
+
+**What was tried** (superblue16_a, Innovus eGR on metal2–7):
+
+| Run | Overflow H, V (%) | Wire (µm) | Hotspot total |
+|---|---|---|---|
+| Innovus `place_design` | 6.1, 1.5 | 33,900,757 | 3,084 |
+| Placer | 8.0, 3.7 | 33,244,600 | 14,919 |
+| Placer, target density 0.45 (below the usable fill: spread evenly) | 6.9, 3.7 | 31,829,043 | 13,025 |
+| **Placer, `-inflate`** | **6.6, 3.4** | **32,046,097** | **13,082** |
+
+- Cell inflation first made things worse: HPWL rose from 3.4e7 to 7.4e8 µm.
+  Three fixes made it converge:
+  - restart Nesterov (momentum and step length) after each inflation round,
+    since the objective has changed;
+  - cap the inflated cells at 90% of the target capacity, instead of 90% of
+    the remaining slack (cells otherwise filled 99% of it and the overflow
+    never came down);
+  - keep the divergence and stall checks on during inflation.
+- With that, `-inflate` is the best run on superblue16_a, but only a step:
+  the macro channel stays the top hotspot, and the hotspot total is still 4×
+  Innovus's. Giving inflation more room (95% or 100% of capacity) or giving
+  it first to the most congested cells did not help.
+- It does not carry over. On superblue11_a it made overflow worse (6.8, 6.2
+  vs 4.0, 3.3) and on fft_a too (7.4 vs 6.4 H). Even spreading is not robust
+  either: at density 0.40, superblue11_a ended with 84% more HPWL.
+  The placer's default stays as in the table above.
 
 The Innovus baseline needed one fix to be fair. read_def creates the fence
 groups but matches none of their patterns (`h0b/*`), because the instance
@@ -260,9 +301,9 @@ What it took:
   - At that setting, on fft_1 the report ranks Innovus's placement and the
     placer's the same way Innovus's global router does.
 - **Congestion-driven spreading** (`-inflate`, RePlAce-style cell inflation by
-  the bin's demand/supply ratio) is implemented but did not help. On fft_a it
-  raised eGR overflow from 6.5% to 9.0% (H) and wire by 14%. With full supply
-  counted it was neutral (6.7%) at 6% more wire. It is off by default.
+  the bin's demand/supply ratio) is implemented, with an optimizer restart
+  after each round. It helped on superblue16_a only (see *Superblue*) and is
+  off by default.
 
 ## Method
 
@@ -653,12 +694,13 @@ and `scripts/sdf_wire_fit.py`.
   designs (29k–155k cells, 65 nm) and two of its three superblue designs
   (0.7M–0.9M cells, 28 nm). superblue12 (1.3M cells) was not judged.
 - **Superblue congestion:** less wire than Innovus but 1.3–5× its routing
-  overflow; the placer does not yet trade wire for routability at that size.
+  overflow. Cell inflation narrows the gap on superblue16_a only; nothing
+  here keeps cells out of the channels between pin-heavy macros.
 - **Fence regions:** spread to the density limit even when the area outside the
   fences is already over it, which costs wire (pci_bridge32_a). No GPU path for
   fences or inflation.
-- **Congestion-driven spreading:** implemented, but it did not reduce
-  overflow on the one design tried (fft_a).
+- **Congestion-driven spreading:** reduces overflow on one of the three
+  designs tried (superblue16_a), raises it on the other two.
 - **Pin access:** only the stripe rules above (and the 0.2 µm margin on ISPD),
   fitted to Innovus's violations. No routing-track analysis.
 - **Timing:** single corner, ideal clocks, no buffering or sizing. Placement
